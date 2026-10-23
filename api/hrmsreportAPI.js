@@ -1,15 +1,2 @@
-const express = require('express');
-const router = express.Router();
-const hrmsreport = require('../routes/hrmsreport');
-
-
-
-router.post('/getAttendanceStatusDashboard',hrmsreport.getAttendanceStatusDashboard)
-router.post("/getDashboardData", hrmsreport.getDashboardData);
-
-module.exports = router;
-
-
-
-
-
+// Consolidated into CEO_HRMS_DashboardAPI.js
+module.exports = require("./CEO_HRMS_DashboardAPI");

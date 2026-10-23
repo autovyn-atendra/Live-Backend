@@ -168,7 +168,7 @@ ISNULL(em.ISRW, 0) AS ISRW,
 em.CURRENTJOINDATE,
 em.LASTWOR_DATE,
 em.EMP_SHIFT,
-em.WEEKLYOFF,
+COALESCE(NULLIF(LTRIM(RTRIM(CAST(em.WEEKLYOFF AS VARCHAR(10)))), ''), '0') AS WEEKLYOFF,
 em.DIVISION,
 ISNULL(em.Relaxation_Type, 0) AS Relaxation_Type
 FROM EMPLOYEEMASTER em
@@ -260,14 +260,53 @@ function normalizeShiftTime(value) {
     return parsed ? parsed.timeStr : null;
 }
 
-function parsePunchDate(val) {
-    if (!val) return null;
+function parsePunchDate(val, targetDateStr = null) {
+    if (val == null || val === '') return null;
+    const pad = n => String(n).padStart(2, '0');
+
+    // 1. If Date object
     if (val instanceof Date) {
-        return isNaN(val.getTime()) ? null : val;
+        if (isNaN(val.getTime())) return null;
+        return new Date(Date.UTC(val.getUTCFullYear(), val.getUTCMonth(), val.getUTCDate(), val.getUTCHours(), val.getUTCMinutes(), val.getUTCSeconds()));
     }
-    const d = new Date(val);
-    if (isNaN(d.getTime())) return null;
-    return d;
+
+    const s = String(val).trim();
+    if (!s) return null;
+
+    // 2. Full datetime string: YYYY-MM-DD HH:mm[:ss] or YYYY-MM-DDTHH:mm[:ss]
+    const fullMatch = s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?/);
+    if (fullMatch) {
+        const dStr = fullMatch[1];
+        const y = parseInt(dStr.slice(0, 4), 10);
+        const mon = parseInt(dStr.slice(5, 7), 10) - 1;
+        const day = parseInt(dStr.slice(8, 10), 10);
+        const h = parseInt(fullMatch[2], 10);
+        const min = parseInt(fullMatch[3], 10);
+        const sec = parseInt(fullMatch[4] || '0', 10);
+        return new Date(Date.UTC(y, mon, day, h, min, sec));
+    }
+
+    // 3. Time-only string: HH:mm[:ss] or H:mm
+    const timeMatch = s.match(/^(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$/);
+    if (timeMatch && targetDateStr) {
+        const parts = targetDateStr.split('-').map(Number);
+        const h = parseInt(timeMatch[1], 10);
+        const min = parseInt(timeMatch[2], 10);
+        const sec = parseInt(timeMatch[3] || '0', 10);
+        return new Date(Date.UTC(parts[0], parts[1] - 1, parts[2], h, min, sec));
+    }
+
+    // 4. Number format (e.g. 9.3 or 17.3)
+    const num = parseFloat(s);
+    if (!isNaN(num) && targetDateStr && !s.includes('-')) {
+        const parts = targetDateStr.split('-').map(Number);
+        const h = Math.floor(num);
+        const min = Math.round((num - h) * 100);
+        return new Date(Date.UTC(parts[0], parts[1] - 1, parts[2], h, min, 0));
+    }
+
+    // Fallback to parseToUtc
+    return parseToUtc(val);
 }
 
 function minutesToHHMM(totalMinutes) {
@@ -278,15 +317,50 @@ function minutesToHHMM(totalMinutes) {
     return `${hours}.${String(remainderMinutes).padStart(2, '0')}`;
 }
 
+function parseToUtc(val) {
+    if (!val) return null;
+    if (val instanceof Date) {
+        if (isNaN(val.getTime())) return null;
+        return new Date(Date.UTC(
+            val.getUTCFullYear(),
+            val.getUTCMonth(),
+            val.getUTCDate(),
+            val.getUTCHours(),
+            val.getUTCMinutes(),
+            val.getUTCSeconds()
+        ));
+    }
+    const s = String(val).trim();
+    const m = s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/);
+    if (m) {
+        return new Date(Date.UTC(
+            parseInt(m[1].slice(0, 4), 10),
+            parseInt(m[1].slice(5, 7), 10) - 1,
+            parseInt(m[1].slice(8, 10), 10),
+            parseInt(m[2], 10),
+            parseInt(m[3], 10),
+            parseInt(m[4] || '0', 10)
+        ));
+    }
+    const d = new Date(s);
+    if (isNaN(d.getTime())) return null;
+    return new Date(Date.UTC(
+        d.getUTCFullYear(),
+        d.getUTCMonth(),
+        d.getUTCDate(),
+        d.getUTCHours(),
+        d.getUTCMinutes(),
+        d.getUTCSeconds()
+    ));
+}
+
 function calculateShiftAndWorkDuration(dateStr, sStart, sEnd, in1, out1) {
     if (!sStart || !sEnd) return null;
-    const shiftStartDate = new Date(`${dateStr}T${sStart.timeStr}:00`);
-    let shiftEndDate = new Date(`${dateStr}T${sEnd.timeStr}:00`);
+    const shiftStartDate = new Date(`${dateStr}T${sStart.timeStr}:00.000Z`);
+    let shiftEndDate = new Date(`${dateStr}T${sEnd.timeStr}:00.000Z`);
     let isNight = false;
-    if (shiftEndDate <= shiftStartDate || sStart.hours >= 15) {
-        if (shiftEndDate <= shiftStartDate) {
-            shiftEndDate.setDate(shiftEndDate.getDate() + 1);
-        }
+    if (shiftEndDate <= shiftStartDate) {
+        shiftEndDate.setUTCDate(shiftEndDate.getUTCDate() + 1);
         isNight = true;
     }
     const shiftTotalMinutes = Math.floor((shiftEndDate - shiftStartDate) / 60000);
@@ -294,24 +368,21 @@ function calculateShiftAndWorkDuration(dateStr, sStart, sEnd, in1, out1) {
     let lateMinutes = 0;
     let earlyMinutes = 0;
 
-    if (in1) {
-        const inTime = in1 instanceof Date ? in1 : new Date(typeof in1 === 'string' && in1.includes(' ') && !in1.includes('T') ? in1.replace(' ', 'T') : in1);
-        if (!isNaN(inTime.getTime()) && inTime > shiftStartDate) {
-            lateMinutes = Math.floor((inTime - shiftStartDate) / 60000);
-        }
+    let inTime = parseToUtc(in1);
+    let outTime = parseToUtc(out1);
+
+    if (inTime && !isNaN(inTime.getTime()) && inTime > shiftStartDate) {
+        lateMinutes = Math.floor((inTime - shiftStartDate) / 60000);
     }
-    if (in1 && out1) {
-        const inTime = in1 instanceof Date ? in1 : new Date(typeof in1 === 'string' && in1.includes(' ') && !in1.includes('T') ? in1.replace(' ', 'T') : in1);
-        const outTime = out1 instanceof Date ? out1 : new Date(typeof out1 === 'string' && out1.includes(' ') && !out1.includes('T') ? out1.replace(' ', 'T') : out1);
-        if (!isNaN(inTime.getTime()) && !isNaN(outTime.getTime()) && inTime.getTime() !== outTime.getTime()) {
-            let diffMs = outTime.getTime() - inTime.getTime();
-            if (diffMs < 0 && isNight) {
-                diffMs += 24 * 60 * 60000;
-            }
-            workMinutes = Math.max(0, Math.floor(diffMs / 60000));
-            if (outTime < shiftEndDate) {
-                earlyMinutes = Math.floor((shiftEndDate - outTime) / 60000);
-            }
+    if (inTime && outTime && !isNaN(inTime.getTime()) && !isNaN(outTime.getTime()) && inTime.getTime() !== outTime.getTime()) {
+        // ⭐ On night shift: if outTime is earlier than inTime (e.g. outTime was created on dateStr instead of next date), move outTime to next day
+        if (isNight && outTime.getTime() < inTime.getTime()) {
+            outTime.setUTCDate(outTime.getUTCDate() + 1);
+        }
+        let diffMs = outTime.getTime() - inTime.getTime();
+        workMinutes = Math.max(0, Math.floor(diffMs / 60000));
+        if (outTime < shiftEndDate) {
+            earlyMinutes = Math.floor((shiftEndDate - outTime) / 60000);
         }
     }
 
@@ -330,25 +401,52 @@ function calculateShiftAndWorkDuration(dateStr, sStart, sEnd, in1, out1) {
     };
 }
 function isWeeklyOff(date, weeklyOff, policyWeeklyOffDays = 'sunday') {
-    const dayOfWeek = new Date(date).getDay();
-    const dayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-    const dayName = dayNames[dayOfWeek];
+    if (!date) return false;
 
-    // 1. Employee-level Weekly Off (0 = Sunday, 1 = Monday, ..., 6 = Saturday; 7 = None)
-    if (weeklyOff !== null && weeklyOff !== undefined && String(weeklyOff).trim() !== '' && String(weeklyOff).trim() !== '7') {
-        return dayOfWeek === Number(weeklyOff);
+    // 1. Calculate Day of Week index (0 = Sunday, 1 = Monday, 2 = Tuesday, 3 = Wednesday, 4 = Thursday, 5 = Friday, 6 = Saturday)
+    let dayOfWeek = null;
+    if (typeof date === 'string') {
+        const match = date.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (match) {
+            const dt = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+            dayOfWeek = dt.getUTCDay();
+        } else {
+            const dt = new Date(date);
+            dayOfWeek = isNaN(dt.getTime()) ? 0 : dt.getDay();
+        }
+    } else if (date instanceof Date) {
+        dayOfWeek = date.getDay();
+    } else {
+        const dt = new Date(date);
+        dayOfWeek = isNaN(dt.getTime()) ? 0 : dt.getDay();
     }
 
-    // 2. Policy-level Weekly Off (e.g. 'sunday' or 'sunday,saturday')
-    if (policyWeeklyOffDays && typeof policyWeeklyOffDays === 'string') {
-        const pDays = policyWeeklyOffDays.toLowerCase().split(',').map(s => s.trim()).filter(Boolean);
-        if (pDays.length > 0) {
-            return pDays.includes(dayName);
+    const dayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+    const dateDayName = dayNames[dayOfWeek];
+
+    // 2. Extract employee assigned Weekly Off from EMPLOYEEMASTER
+    // 0 = Sunday, 1 = Monday, 2 = Tuesday, 3 = Wednesday, 4 = Thursday, 5 = Friday, 6 = Saturday (7 = Saturday)
+    // Default fallback agar null/empty ho to 0 (Sunday)
+    let empWoIndex = 0;
+    if (weeklyOff !== null && weeklyOff !== undefined && String(weeklyOff).trim() !== '') {
+        const woStr = String(weeklyOff).trim().toLowerCase();
+        const woNum = Number(woStr);
+        if (!isNaN(woNum)) {
+            if (woNum >= 0 && woNum <= 6) {
+                empWoIndex = woNum;
+            } else if (woNum === 7) {
+                empWoIndex = 6; // 7 = Saturday
+            }
+        } else {
+            const foundIdx = dayNames.findIndex(name => woStr.includes(name) || woStr.startsWith(name.slice(0, 3)));
+            if (foundIdx !== -1) {
+                empWoIndex = foundIdx;
+            }
         }
     }
 
-    // 3. Default fallback: Sunday (0)
-    return dayOfWeek === 0;
+    // 3. Match Date Day Index with Employee Weekly Off Day Index
+    return dayOfWeek === empWoIndex;
 }
 async function getAllHolidaysForMonth(sequelize, startDate, endDate) {
     const [rows] = await sequelize.query(`
@@ -462,8 +560,8 @@ function resolveStatusForDay(punchRow, shiftStart, shiftEnd, statusRules, relaxa
     const absentCode = absentRule?.desc_code || 'A';
     const presentRule = statusRules.find(r => r.Present === 1 || r.Present === true || (r.desc_code || '').trim().toUpperCase() === 'P');
     const presentCode = presentRule?.desc_code || 'P';
-    const halfRule = statusRules.find(r => r.HalfDay === 1 || r.HalfDay === true || r.half === '1' || ['HD', 'HLF'].includes((r.desc_code || '').trim().toUpperCase()));
-    const halfCode = halfRule?.desc_code || 'HD';
+    const halfRule = statusRules.find(r => r.HalfDay === 1 || r.HalfDay === true || r.half === '1' || ['HLF', 'HD'].includes((r.desc_code || '').trim().toUpperCase()));
+    const halfCode = halfRule?.desc_code || 'HLF';
 
     const rType = Number(relaxationType) || 0;
 
@@ -477,8 +575,12 @@ function resolveStatusForDay(punchRow, shiftStart, shiftEnd, statusRules, relaxa
         return { status: absentCode, remark: 'No punch recorded' };
     }
 
-    const inTime = punchRow.in1 instanceof Date ? punchRow.in1 : new Date(typeof punchRow.in1 === 'string' && punchRow.in1.includes(' ') && !punchRow.in1.includes('T') ? punchRow.in1.replace(' ', 'T') : punchRow.in1);
-    const outTime = punchRow.out1 ? (punchRow.out1 instanceof Date ? punchRow.out1 : new Date(typeof punchRow.out1 === 'string' && punchRow.out1.includes(' ') && !punchRow.out1.includes('T') ? punchRow.out1.replace(' ', 'T') : punchRow.out1)) : null;
+    const inTime = parseToUtc(punchRow.in1);
+    let outTime = parseToUtc(punchRow.out1);
+    const isNight = Boolean(shiftStart && shiftEnd && (shiftEnd.getUTCDate() !== shiftStart.getUTCDate() || shiftEnd.getUTCHours() <= shiftStart.getUTCHours()));
+    if (isNight && inTime && outTime && outTime.getTime() < inTime.getTime()) {
+        outTime.setUTCDate(outTime.getUTCDate() + 1);
+    }
 
     // Single punch check
     const isSinglePunch = !outTime ||
@@ -521,17 +623,21 @@ function resolveStatusForDay(punchRow, shiftStart, shiftEnd, statusRules, relaxa
         const rCode = (rule.desc_code || '').trim().toUpperCase();
         if (rCode === 'A' || rule.Absent === 1) continue;
 
-        const maxLate = rule.late_come != null && rule.late_come !== '' ? Number(rule.late_come) : 0;
-        const maxEarly = rule.early_go != null && rule.early_go !== '' ? Number(rule.early_go) : 0;
+        const maxLate = Number(rule.late_come ?? 0);
+        const maxEarly = Number(rule.early_ ?? rule.early_go ?? 0);
         const allowDays = rule.allow_days != null && rule.allow_days !== '' ? Number(rule.allow_days) : 31;
         const usedCount = ruleUsageCounts ? (ruleUsageCounts.get(rCode) || 0) : 0;
 
         const isHalfDayRule = rule.HalfDay === 1 || ['HD', 'HLF'].includes(rCode);
 
         if (!isHalfDayRule) {
-            // Full-day presence rule (e.g. 'P', 'P5')
-            if (workMinutes >= (fullThreshold - maxLate - maxEarly)) {
-                if (lateMinutes <= maxLate && earlyMinutes <= maxEarly) {
+            // Full-day presence rule (e.g. 'P', 'P10', 'P5')
+            // Employee must be within late limit and early limit
+            if (lateMinutes <= maxLate && earlyMinutes <= maxEarly) {
+                // Must have worked at least fullThreshold minus allowed late/early grace
+                const minRequiredWork = fullThreshold - maxLate - maxEarly;
+                if (workMinutes >= minRequiredWork) {
+                    // Check monthly allow_days limit (e.g. 5 days for P10)
                     if (usedCount < allowDays) {
                         if (ruleUsageCounts) ruleUsageCounts.set(rCode, usedCount + 1);
                         return {
@@ -545,29 +651,25 @@ function resolveStatusForDay(punchRow, shiftStart, shiftEnd, statusRules, relaxa
         } else {
             // Half day rule (e.g. 'HLF', 'HD')
             if (workMinutes >= halfThreshold) {
-                const hMaxLate = maxLate > 0 ? maxLate : 270;
-                const hMaxEarly = maxEarly > 0 ? maxEarly : 270;
-                if (lateMinutes <= hMaxLate && earlyMinutes <= hMaxEarly) {
-                    if (usedCount < allowDays) {
-                        if (ruleUsageCounts) ruleUsageCounts.set(rCode, usedCount + 1);
-                        return {
-                            status: rule.desc_code,
-                            rule: rule,
-                            remark: `Matched half day rule ${rule.desc_code}`
-                        };
-                    }
+                if (usedCount < allowDays) {
+                    if (ruleUsageCounts) ruleUsageCounts.set(rCode, usedCount + 1);
+                    return {
+                        status: rule.desc_code,
+                        rule: rule,
+                        remark: `Matched half day rule ${rule.desc_code} (Worked: ${minutesToHHMM(workMinutes)} >= ${minutesToHHMM(halfThreshold)}, Late: ${lateMinutes}m, Early: ${earlyMinutes}m)`
+                    };
                 }
             }
         }
     }
 
-    if (workMinutes >= fullThreshold) {
-        return { status: presentCode, remark: `Full day present (Worked ${minutesToHHMM(workMinutes)} >= ${minutesToHHMM(fullThreshold)})` };
-    } else if (workMinutes >= halfThreshold) {
-        return { status: halfCode, remark: `Half day (Worked ${minutesToHHMM(workMinutes)} >= ${minutesToHHMM(halfThreshold)})` };
-    } else {
-        return { status: absentCode, remark: `Worked less than half-day threshold (${minutesToHHMM(workMinutes)} < ${minutesToHHMM(halfThreshold)})` };
+    // ⭐ If no rule matched from policy rules:
+    // 1. If employee was strictly ON TIME and worked fullThreshold:
+    if (lateMinutes <= 0 && earlyMinutes <= 0 && workMinutes >= fullThreshold) {
+        return { status: presentCode, remark: `Full day present (On time, worked ${minutesToHHMM(workMinutes)} >= ${minutesToHHMM(fullThreshold)})` };
     }
+    // 2. If employee violated policy limits (e.g. late > 300m or early > 300m for HLF, or allow_days exhausted):
+    return { status: absentCode, remark: `No rule matched or limits exceeded (Late: ${lateMinutes}m, Early: ${earlyMinutes}m, Worked: ${minutesToHHMM(workMinutes)}) - Marked Absent` };
 }
 /* ==========================================================================
 HELPER: bulk raw punch data for up to 100 employees in 1 query
@@ -595,7 +697,7 @@ FROM (
     AND officepunch >= :startDate
     AND officepunch < DATEADD(DAY, 1, :endDate)
 ) AS combined
-GROUP BY cardno, CAST(officepunch AS DATE)
+GROUP BY LTRIM(RTRIM(cardno)), CAST(officepunch AS DATE)
 `, {
         replacements: {
             startDate: toSqlDate(startDate),
@@ -605,10 +707,45 @@ GROUP BY cardno, CAST(officepunch AS DATE)
 
     const punchMap = new Map();
     for (const r of rows) {
+        const cardnoTrimmed = String(r.cardno).trim();
         const dStr = typeof r.punch_date === 'string' && r.punch_date.length >= 10
             ? r.punch_date.slice(0, 10)
             : fmtDate(r.punch_date);
-        punchMap.set(`${String(r.cardno).trim()}_${dStr}`, r);
+
+        const inDate = r.in1 ? new Date(r.in1) : null;
+        const outDate = r.out1 ? new Date(r.out1) : null;
+        const count = Number(r.punch_count) || 0;
+        // ⭐ If 2 or more punches exist on that day and in < out, out1 is the latest punch; if single punch, out1 is null
+        const hasOut = Boolean(count > 1 && inDate && outDate && outDate.getTime() > inDate.getTime());
+
+        const punchObj = {
+            cardno: cardnoTrimmed,
+            punch_date: dStr,
+            in1: r.in1,
+            out1: hasOut ? r.out1 : null,
+            punch_count: count
+        };
+
+        const key = `${cardnoTrimmed}_${dStr}`;
+        if (punchMap.has(key)) {
+            const existing = punchMap.get(key);
+            const exIn = existing.in1 ? new Date(existing.in1) : null;
+            const exOut = existing.out1 ? new Date(existing.out1) : null;
+            const curIn = punchObj.in1 ? new Date(punchObj.in1) : null;
+            const curOut = punchObj.out1 ? new Date(punchObj.out1) : null;
+
+            const allInTimes = [exIn, curIn].filter(Boolean).map(d => d.getTime());
+            const allOutTimes = [exOut, curOut].filter(Boolean).map(d => d.getTime());
+
+            const earliestIn = allInTimes.length > 0 ? new Date(Math.min(...allInTimes)) : null;
+            const latestOut = allOutTimes.length > 0 ? new Date(Math.max(...allOutTimes)) : null;
+
+            existing.in1 = earliestIn;
+            existing.out1 = (latestOut && (!earliestIn || latestOut.getTime() > earliestIn.getTime())) ? latestOut : null;
+            existing.punch_count = (existing.punch_count || 0) + (punchObj.punch_count || 0);
+        } else {
+            punchMap.set(key, punchObj);
+        }
     }
     return punchMap;
 }
@@ -621,19 +758,19 @@ async function getBulkNightRawPunches(sequelize, payCodes, startDate, endDate) {
     const payCodesList = payCodes.map(p => `'${String(p).trim()}'`).join(',');
     const [rows] = await sequelize.query(`
 SELECT
-    RTRIM(cardno) AS cardno,
+    LTRIM(RTRIM(cardno)) AS cardno,
     officepunch
 FROM (
     SELECT cardno, officepunch
     FROM machinerawpunch
     WHERE cardno IN (${payCodesList})
-      AND officepunch >= :startDate
+      AND officepunch >= DATEADD(DAY, -1, :startDate)
       AND officepunch < DATEADD(DAY, 2, :endDate)
     UNION ALL
     SELECT cardno, officepunch
     FROM facemachinerawpunch
     WHERE cardno IN (${payCodesList})
-      AND officepunch >= :startDate
+      AND officepunch >= DATEADD(DAY, -1, :startDate)
       AND officepunch < DATEADD(DAY, 2, :endDate)
 ) AS P
 ORDER BY officepunch ASC
@@ -646,8 +783,9 @@ ORDER BY officepunch ASC
 
     const map = new Map();
     for (const r of rows) {
-        if (!map.has(r.cardno)) map.set(r.cardno, []);
-        map.get(r.cardno).push(new Date(r.officepunch));
+        const c = String(r.cardno).trim();
+        if (!map.has(c)) map.set(c, []);
+        map.get(c).push(new Date(r.officepunch));
     }
     return map;
 }
@@ -659,17 +797,22 @@ function resolveNightShiftPunchInMemory(timestamps, shiftStart, shiftEnd) {
     let count = 0;
     const startMs = shiftStart.getTime();
     const endMs = shiftEnd.getTime();
+    // ⭐ Night Shift Window: Exactly 3 hours before shiftStart to 3 hours after shiftEnd
+    // Example: 20:00 to 08:00 shift -> 17:00:00 (day 1) to 11:00:00 (day 2)
+    const windowStartMs = startMs - (3 * 60 * 60 * 1000);
+    const windowEndMs = endMs + (3 * 60 * 60 * 1000);
     for (const dt of timestamps) {
         const ms = dt.getTime();
-        if (ms >= startMs && ms < endMs) {
+        if (ms >= windowStartMs && ms <= windowEndMs) {
             count++;
             if (!minTime || ms < minTime.getTime()) minTime = dt;
             if (!maxTime || ms > maxTime.getTime()) maxTime = dt;
         }
     }
+    const hasOut = Boolean(count > 1 && minTime && maxTime && maxTime.getTime() > minTime.getTime());
     return {
         in1: minTime ? toSqlDateTimeIn(minTime) : null,
-        out1: maxTime ? toSqlDateTimeOut(maxTime) : null,
+        out1: hasOut ? toSqlDateTimeOut(maxTime) : null,
         punch_count: count,
         NightShift: 1
     };
@@ -818,6 +961,115 @@ function toSqlDateTimeOut(val) {
     return toSqlDateTime(val, 'OUT');
 }
 
+function extractTimeParts(val) {
+    if (val == null || val === '') return null;
+    const pad = n => String(n).padStart(2, '0');
+
+    // 1. Date object
+    if (val instanceof Date) {
+        if (isNaN(val.getTime())) return null;
+        return {
+            hour: val.getUTCHours(),
+            min: val.getUTCMinutes(),
+            sec: val.getUTCSeconds(),
+            timeStr: `${pad(val.getUTCHours())}:${pad(val.getUTCMinutes())}:${pad(val.getUTCSeconds())}`,
+            totalMins: val.getUTCHours() * 60 + val.getUTCMinutes()
+        };
+    }
+
+    // 2. Number (e.g. 9.3, 18.3, 9)
+    if (typeof val === 'number') {
+        const h = Math.floor(val);
+        const m = Math.round((val - h) * 100);
+        return {
+            hour: h,
+            min: m,
+            sec: 0,
+            timeStr: `${pad(h)}:${pad(m)}:00`,
+            totalMins: h * 60 + m
+        };
+    }
+
+    // 3. String
+    if (typeof val === 'string') {
+        const s = val.trim();
+        const match = s.match(/(?:^|\s|T)(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?/);
+        if (match) {
+            const h = parseInt(match[1], 10);
+            const m = parseInt(match[2], 10);
+            const sec = parseInt(match[3] || '0', 10);
+            return {
+                hour: h,
+                min: m,
+                sec: sec,
+                timeStr: `${pad(h)}:${pad(m)}:${pad(sec)}`,
+                totalMins: h * 60 + m
+            };
+        }
+        const num = parseFloat(s);
+        if (!isNaN(num)) {
+            const h = Math.floor(num);
+            const m = Math.round((num - h) * 100);
+            return {
+                hour: h,
+                min: m,
+                sec: 0,
+                timeStr: `${pad(h)}:${pad(m)}:00`,
+                totalMins: h * 60 + m
+            };
+        }
+    }
+    return null;
+}
+
+function buildSqlDateTimeOnDate(dateStr, timeParts, roundType = null) {
+    if (!dateStr || !timeParts) return null;
+    const pad = n => String(n).padStart(2, '0');
+    let h = timeParts.hour;
+    let m = timeParts.min;
+    let s = timeParts.sec;
+
+    if (roundType === 'IN') {
+        s = 0;
+    } else if (roundType === 'OUT') {
+        if (s > 0) {
+            m += 1;
+            s = 0;
+            if (m >= 60) {
+                h = (h + 1) % 24;
+                m = 0;
+            }
+        }
+    }
+    return `${dateStr} ${pad(h)}:${pad(m)}:${pad(s)}`;
+}
+
+function calcHoursFromDirectTimes(inVal, outVal) {
+    const tIn = extractTimeParts(inVal);
+    const tOut = extractTimeParts(outVal);
+    if (!tIn || !tOut) return '0.00';
+
+    let outMins = tOut.totalMins;
+    if (tOut.sec > 0) {
+        outMins += 1;
+    }
+    let inMins = tIn.totalMins;
+
+    let diffMins = outMins - inMins;
+    if (diffMins < 0) {
+        diffMins += 24 * 60; // night shift wraparound
+    }
+    if (diffMins <= 0) return '0.00';
+
+    const h = Math.floor(diffMins / 60);
+    const m = diffMins % 60;
+    return `${h}.${String(m).padStart(2, '0')}`;
+}
+
+function calcHoursFromTimeDirect(inVal, outVal) {
+    return calcHoursFromDirectTimes(inVal, outVal);
+}
+
 
 const clampDec52 = (val, defaultVal = '0') => {
     if (val == null || isNaN(val)) return defaultVal;
@@ -913,10 +1165,12 @@ SELECT
     A.shiftstarttime,
     A.shiftendtime,
     RTRIM(A.status) AS current_status,
+    LTRIM(RTRIM(A.flag)) AS atn_flag,
     A.in1 AS atn_in1,
     A.out1 AS atn_out1,
     A.in2,
     A.out2,
+    A.hoursworked,
     A.BM_IN1,
     A.BM_OUT1,
     A.App_in1,
@@ -935,20 +1189,22 @@ SELECT
     A.firsthalfleavecode,
     A.secondhalfleavecode,
     A.Short_Lev,
+    A.SPL_REMARK,
+    A.CO_Value,
     M.Misc_Abbr AS mispunch_abbr,
     M.Misc_Name AS mispunch_name,
     M.Misc_Dtl1 AS mispunch_dtl1,
     M.Misc_Dtl2 AS mispunch_dtl2,
-    M.Misc_Dtl3 AS mispunch_dtl3
+    M.Misc_Dtl3 AS mispunch_dtl3,
+    M.Assessable_Column AS misc_assessable_column
 FROM attendancetable A
 LEFT JOIN Misc_Mst M
   ON M.Misc_Code = A.mipunch_reason 
  AND M.Misc_Type = 92
- AND M.Assessable_Column IS NULL
  AND ISNULL(M.Export_Type, 0) < 3
 WHERE A.Emp_Code IN (${empCodesList})
-  AND CAST(A.dateoffice AS DATE) >= :startDate
-  AND CAST(A.dateoffice AS DATE) <= :endDate
+  AND CAST(A.dateoffice AS DATE) >= DATEADD(DAY, -7, :startDate)
+  AND CAST(A.dateoffice AS DATE) <= DATEADD(DAY, 7, :endDate)
 `, {
         replacements: {
             startDate: toSqlDate(startDate),
@@ -969,6 +1225,7 @@ WHERE A.Emp_Code IN (${empCodesList})
             atn_out1: r.atn_out1,
             in2: r.in2,
             out2: r.out2,
+            hoursworked: r.hoursworked,
             BM_IN1: r.BM_IN1,
             BM_OUT1: r.BM_OUT1,
             App_in1: r.App_in1,
@@ -982,14 +1239,20 @@ WHERE A.Emp_Code IN (${empCodesList})
             Appr_1_Stat: r.Appr_1_Stat,
             mipunch_reason: r.mipunch_reason,
             mispunch_name: r.mispunch_name,
+            mispunch_abbr: r.mispunch_abbr,
             mispunch_dtl1: r.mispunch_dtl1,
             mispunch_dtl2: r.mispunch_dtl2,
             mispunch_dtl3: r.mispunch_dtl3,
+            misc_assessable_column: r.misc_assessable_column,
+            Short_Lev: r.Short_Lev,
+            SPL_REMARK: r.SPL_REMARK,
+            CO_Value: r.CO_Value,
             leavevalue: r.leavevalue,
             leavetype: r.leavetype,
             leavecode: r.leavecode,
             firsthalfleavecode: r.firsthalfleavecode,
-            secondhalfleavecode: r.secondhalfleavecode
+            secondhalfleavecode: r.secondhalfleavecode,
+            atn_flag: r.atn_flag
         });
     }
     return atnShiftMap;
@@ -1000,7 +1263,7 @@ function isNightShift(shiftStart, shiftEnd) {
     const [endHour, endMinute] = shiftEnd.split(":").map(Number);
     const startMinutes = startHour * 60 + startMinute;
     const endMinutes = endHour * 60 + endMinute;
-    if (startMinutes >= 15 * 60) return true;
+    // Cross-midnight shift (e.g. 20:00 to 08:00)
     if (endMinutes <= startMinutes) return true;
     return false;
 }
@@ -1075,7 +1338,7 @@ ORDER BY
     };
 }
 /* ==========================================================================
-NIGHT SHIFT PUNCH — bucket punches by SHIFT-START DATE, not calendar date.
+NIGHT SHIFT PUNCH — SHIFT-START DATE, not calendar date.
 date 22-08-2026 → window [22-08 17:00, 23-08 05:00) → in=22 17:00 out=23 05:00
 date 23-08-2026 → window [23-08 17:00, 24-08 05:00) → in=23 17:02 out=24 05:02
 Windows never overlap between consecutive dates, so no double counting.
@@ -1121,6 +1384,7 @@ async function GenerateAttendanceStatus(options = {}) {
     console.log("Running scheduled job for attendance status generation...");
     const results = [];
     const sequelize1 = await getAttendancePool("DBCON");
+    // const reqDealer = options?.compcode || options?.compCode || options?.Dlr_Id || options?.dlr_id || options?.company || options?.Company;
     const Dlr_data = [{ "Dlr_Id": "demot" }];
     for (const dealer of Dlr_data) {
         const compcode = dealer.Dlr_Id;
@@ -1220,7 +1484,11 @@ async function GenerateAttendanceStatus(options = {}) {
                             continue;
                         }
                         const allEmployees = await getFilteredAtnEmployees(sequelize, policy, location, currentMonth, currentYear, startDate, cycleEndDate || endDate);
-                        const employees = allEmployees.filter(emp => !processedEmpCodes.has(String(emp.EMPCODE).trim()));
+                        const targetEmp = options?.empCode || options?.emp_code || options?.Emp_Code;
+                        const eligibleEmployees = targetEmp
+                            ? allEmployees.filter(emp => String(emp.EMPCODE).trim().toLowerCase() === String(targetEmp).trim().toLowerCase())
+                            : allEmployees;
+                        const employees = eligibleEmployees.filter(emp => !processedEmpCodes.has(String(emp.EMPCODE).trim()));
                         if (allEmployees.length > employees.length) {
                             console.log(`ℹ️ Location ${location}: ${allEmployees.length - employees.length} employees already processed by previous active policy - skipped duplicate.`);
                         }
@@ -1245,7 +1513,7 @@ async function GenerateAttendanceStatus(options = {}) {
                                 endDate
                             );
 
-                            const dayShiftPayCodes = [];
+                            const allChunkPayCodes = [];
                             const nightShiftPayCodes = [];
                             for (const emp of empChunk) {
                                 if (!emp.PAY_CODE && Number(emp.Relaxation_Type) !== 2) continue;
@@ -1278,17 +1546,19 @@ async function GenerateAttendanceStatus(options = {}) {
                                     }
                                 }
 
+                                if (emp.PAY_CODE) allChunkPayCodes.push(emp.PAY_CODE);
+                                if (emp.EMPCODE) allChunkPayCodes.push(emp.EMPCODE);
+
                                 if (hasNight) {
-                                    nightShiftPayCodes.push(emp.PAY_CODE);
-                                } else {
-                                    dayShiftPayCodes.push(emp.PAY_CODE);
+                                    if (emp.PAY_CODE) nightShiftPayCodes.push(emp.PAY_CODE);
+                                    if (emp.EMPCODE) nightShiftPayCodes.push(emp.EMPCODE);
                                 }
                             }
 
-                            // 1 single query fetches all punches for all day-shift employees in this chunk
+                            // 1 single query fetches all raw punches for all employees in this chunk
                             const bulkPunches = await getBulkRawPunches(
                                 sequelize,
-                                [...new Set(dayShiftPayCodes)],
+                                [...new Set(allChunkPayCodes)],
                                 startDate,
                                 endDate
                             );
@@ -1347,15 +1617,39 @@ async function GenerateAttendanceStatus(options = {}) {
 
                                         let punch = null;
                                         if (nightShift) {
-                                            const shiftStart = new Date(`${dateStr}T${sStart.timeStr}:00`);
-                                            let shiftEnd = new Date(`${dateStr}T${sEnd.timeStr}:00`);
+                                            const shiftStart = new Date(`${dateStr}T${sStart.timeStr}:00.000Z`);
+                                            let shiftEnd = new Date(`${dateStr}T${sEnd.timeStr}:00.000Z`);
                                             if (shiftEnd <= shiftStart) {
-                                                shiftEnd.setDate(shiftEnd.getDate() + 1);
+                                                shiftEnd.setUTCDate(shiftEnd.getUTCDate() + 1);
                                             }
-                                            const rawTimes = bulkNightPunches.get(empPayCodeTrimmed) || [];
+                                            let rawTimes = [];
+                                            if (empPayCodeTrimmed && bulkNightPunches.has(empPayCodeTrimmed)) {
+                                                rawTimes = rawTimes.concat(bulkNightPunches.get(empPayCodeTrimmed));
+                                            }
+                                            if (empCodeTrimmed && empCodeTrimmed !== empPayCodeTrimmed && bulkNightPunches.has(empCodeTrimmed)) {
+                                                rawTimes = rawTimes.concat(bulkNightPunches.get(empCodeTrimmed));
+                                            }
+                                            if (rawTimes.length > 1) {
+                                                rawTimes.sort((a, b) => a.getTime() - b.getTime());
+                                            }
                                             punch = resolveNightShiftPunchInMemory(rawTimes, shiftStart, shiftEnd);
                                         } else {
-                                            punch = bulkPunches.get(`${empPayCodeTrimmed}_${dateStr}`) || null;
+                                            const p1 = empPayCodeTrimmed ? bulkPunches.get(`${empPayCodeTrimmed}_${dateStr}`) : null;
+                                            const p2 = (empCodeTrimmed && empCodeTrimmed !== empPayCodeTrimmed) ? bulkPunches.get(`${empCodeTrimmed}_${dateStr}`) : null;
+                                            if (p1 && p2) {
+                                                const rawTimes = [p1.in1, p1.out1, p2.in1, p2.out1].filter(Boolean).map(d => new Date(d).getTime());
+                                                const minIn = rawTimes.length > 0 ? new Date(Math.min(...rawTimes)) : null;
+                                                const maxOut = rawTimes.length > 0 ? new Date(Math.max(...rawTimes)) : null;
+                                                punch = {
+                                                    cardno: empCodeTrimmed,
+                                                    punch_date: dateStr,
+                                                    in1: minIn,
+                                                    out1: (maxOut && minIn && maxOut.getTime() > minIn.getTime()) ? maxOut : null,
+                                                    punch_count: (Number(p1.punch_count) || 0) + (Number(p2.punch_count) || 0)
+                                                };
+                                            } else {
+                                                punch = p1 || p2 || null;
+                                            }
                                         }
 
                                         if (employee.CURRENTJOINDATE && isBeforeJoiningDate(dateStr, employee.CURRENTJOINDATE)) {
@@ -1366,38 +1660,13 @@ async function GenerateAttendanceStatus(options = {}) {
                                             dayEvaluations.push({ dateStr, type: 'OUT_OF_SERVICE' });
                                             continue;
                                         }
-                                        if (isWeeklyOff(dateStr, employee.WEEKLYOFF, policy.weekly_off_days)) {
-                                            const sundayBmIn = parsePunchDate(punch?.in1) || parsePunchDate(atnShift?.BM_IN1);
-                                            const sundayBmOut = parsePunchDate(punch?.out1) || parsePunchDate(atnShift?.BM_OUT1);
-                                            dayEvaluations.push({
-                                                dateStr,
-                                                type: 'WO',
-                                                bmIn: sundayBmIn,
-                                                bmOut: sundayBmOut
-                                            });
-                                            continue;
-                                        }
-                                        // In-memory holiday check (0 DB queries)
-                                        const holiday = checkEmployeeHolidayInMemory(holidays, employee, dateStr);
-                                        if (holiday) {
-                                            const holBmIn = parsePunchDate(punch?.in1) || parsePunchDate(atnShift?.BM_IN1);
-                                            const holBmOut = parsePunchDate(punch?.out1) || parsePunchDate(atnShift?.BM_OUT1);
-                                            dayEvaluations.push({
-                                                dateStr,
-                                                type: 'HOLIDAY',
-                                                bmIn: holBmIn,
-                                                bmOut: holBmOut
-                                            });
-                                            continue;
-                                        }
-
                                         // ⭐ Determine In & Out Punches based on:
                                         // 1. BM (Raw Machine Punch OR attendancetable BM_IN1/BM_OUT1)
                                         // 2. Mobile App (App_in1 / App_out1)
-                                        // 3. Miss Punch (mp_in1 / mp_out1) - Only if approved
-                                        // IN = Earliest (sabse chhota) of valid candidates
-                                        // OUT = Latest (sabse bada) of valid candidates
-                                        // Agar candidate nahi mila, toh existing in1 / in2 preserve rahega (dateStr validate karke)
+                                        // 3. Miss Punch (mp_in1 / mp_out1) - Only if not rejected
+                                        // 4. Manual Punches (in1mannual / out1mannual)
+                                        // 5. Existing Attendancetable Punches (atn_in1 / atn_out1 / in2 / out2)
+                                        // Day Shift: IN = Earliest (sabse chhota) of all punches, OUT = Latest (sabse bada) of all punches
 
                                         const isApproved = Boolean(
                                             atnShift && (
@@ -1406,74 +1675,223 @@ async function GenerateAttendanceStatus(options = {}) {
                                             )
                                         );
 
-                                        const isMissPunchUnapproved = Boolean(atnShift?.mipunch_reason && !isApproved);
+                                        const isCoRecord = Boolean(
+                                            (atnShift?.mispunch_abbr && String(atnShift.mispunch_abbr).trim().toUpperCase().includes('CO')) ||
+                                            (atnShift?.current_status && String(atnShift.current_status).trim().toUpperCase().includes('CO')) ||
+                                            (atnShift?.leavetype && String(atnShift.leavetype).trim().toUpperCase().includes('CO')) ||
+                                            (atnShift?.leavecode && String(atnShift.leavecode).trim().toUpperCase().includes('CO')) ||
+                                            (atnShift?.firsthalfleavecode && String(atnShift.firsthalfleavecode).trim().toUpperCase().includes('CO')) ||
+                                            (atnShift?.secondhalfleavecode && String(atnShift.secondhalfleavecode).trim().toUpperCase().includes('CO')) ||
+                                            (atnShift?.mispunch_name && String(atnShift.mispunch_name).trim().toUpperCase().includes('COMPENSATORY')) ||
+                                            (atnShift?.SPL_REMARK && String(atnShift.SPL_REMARK).trim().toUpperCase().includes('COMP')) ||
+                                            Number(atnShift?.mipunch_reason) === 9 ||
+                                            Number(atnShift?.mipunch_reason) === 104 ||
+                                            (atnShift?.CO_Value != null && Number(atnShift.CO_Value) > 0)
+                                        );
 
-                                        // Raw / Biometric Punches
-                                        const bmIn = parsePunchDate(punch?.in1) || parsePunchDate(atnShift?.BM_IN1);
-                                        const bmOut = parsePunchDate(punch?.out1) || parsePunchDate(atnShift?.BM_OUT1);
+                                        const isLeaveApproved = Boolean(
+                                            atnShift && (
+                                                atnShift.misc_assessable_column != null ||
+                                                isCoRecord ||
+                                                Number(atnShift.Short_Lev) === 0.5 ||
+                                                (atnShift.leavevalue != null && Number(atnShift.leavevalue) > 0) ||
+                                                ['PL', 'EL', 'CL', 'ML', 'SL', 'CO'].includes(String(atnShift.current_status).trim().toUpperCase()) ||
+                                                ['FHCL', 'FHSL', 'SHSL', 'HEL', 'HCO', 'HSL', 'HPL', 'HHCL', 'HHSL'].includes(String(atnShift.mispunch_abbr).trim().toUpperCase())
+                                            ) && (isApproved || atnShift.MAN_APPR === 'Y' || Number(atnShift.leavevalue) > 0 || atnShift.Appr_1_Stat === 1 || isCoRecord)
+                                        );
+
+                                        const isMissPunchUnapproved = Boolean(atnShift?.mipunch_reason && !isApproved && !isLeaveApproved && !isCoRecord);
+                                        const isPunchRejected = Boolean(
+                                            atnShift && (
+                                                atnShift.MAN_REJ === 'Y' || atnShift.MAN_REJ === 'y' ||
+                                                atnShift.MAN_REJ === '1' || atnShift.MAN_REJ === 1
+                                            )
+                                        );
+
+                                        // Target date calculation for night shift cross-midnight punches
+                                        let nextDateStr = null;
+                                        if (nightShift) {
+                                            const nextD = new Date(`${dateStr}T00:00:00.000Z`);
+                                            nextD.setUTCDate(nextD.getUTCDate() + 1);
+                                            nextDateStr = `${nextD.getUTCFullYear()}-${String(nextD.getUTCMonth() + 1).padStart(2, '0')}-${String(nextD.getUTCDate()).padStart(2, '0')}`;
+                                        }
+                                        const outTargetDate = nightShift ? nextDateStr : dateStr;
+
+                                        // Raw / Biometric Punches for BM_IN1 / BM_OUT1 columns
+                                        const rawBmIn = (punch && punch.punch_count > 0) ? punch.in1 : (punch?.in1 || atnShift?.BM_IN1);
+                                        const rawBmOut = (punch && punch.punch_count > 0) ? punch.out1 : (punch?.out1 || atnShift?.BM_OUT1);
+                                        const bmIn = parsePunchDate(rawBmIn, dateStr);
+                                        let bmOut = parsePunchDate(rawBmOut, outTargetDate);
+                                        if (nightShift && bmIn && bmOut && bmOut.getTime() <= bmIn.getTime()) {
+                                            bmOut.setUTCDate(bmOut.getUTCDate() + 1);
+                                        }
 
                                         // Mobile App punches
-                                        const appIn = parsePunchDate(atnShift?.App_in1);
-                                        const appOut = parsePunchDate(atnShift?.App_out1);
+                                        const appIn = parsePunchDate(atnShift?.App_in1, dateStr);
+                                        let appOut = parsePunchDate(atnShift?.App_out1, outTargetDate);
 
-                                        // Miss punch (Only valid if APPROVED!)
-                                        const mpIn = isApproved ? parsePunchDate(atnShift?.mp_in1) : null;
-                                        const mpOut = isApproved ? parsePunchDate(atnShift?.mp_out1) : null;
+                                        // Miss punch (Valid if not rejected)
+                                        const mpIn = !isPunchRejected ? parsePunchDate(atnShift?.mp_in1, dateStr) : null;
+                                        let mpOut = !isPunchRejected ? parsePunchDate(atnShift?.mp_out1, outTargetDate) : null;
 
-                                        // IN Candidates: Sabse chhota / earliest punch for this date
-                                        const inCandidates = [];
-                                        if (bmIn) inCandidates.push(bmIn);
-                                        if (appIn && (nightShift || fmtDate(appIn) === dateStr)) inCandidates.push(appIn);
-                                        if (mpIn && (nightShift || fmtDate(mpIn) === dateStr)) inCandidates.push(mpIn);
+                                        // Manual punches
+                                        const manIn = parsePunchDate(atnShift?.in1mannual, dateStr);
+                                        let manOut = parsePunchDate(atnShift?.out1mannual, outTargetDate);
 
-                                        // in1: Sabse pehle / chhota timestamp. Agar candidate nahi mila toh existing in1 / in2 (agar dateStr se match ho aur unapproved MP na ho)
+                                        // Existing punches from attendancetable
+                                        const exIn = parsePunchDate(atnShift?.atn_in1, dateStr);
+                                        let exOut = parsePunchDate(atnShift?.atn_out1, outTargetDate);
+                                        const exIn2 = parsePunchDate(atnShift?.in2, dateStr);
+                                        let exOut2 = parsePunchDate(atnShift?.out2, outTargetDate);
+
                                         let effectiveIn = null;
-                                        if (inCandidates.length > 0) {
-                                            effectiveIn = new Date(Math.min(...inCandidates.map(d => d.getTime())));
-                                        } else if (!isMissPunchUnapproved) {
-                                            const exIn = parsePunchDate(atnShift?.atn_in1);
-                                            if (exIn && (nightShift || fmtDate(exIn) === dateStr)) {
-                                                effectiveIn = exIn;
-                                            } else if (atnShift?.in2 && (nightShift || fmtDate(parsePunchDate(atnShift.in2)) === dateStr)) {
-                                                effectiveIn = parsePunchDate(atnShift.in2);
-                                            }
-                                        }
-
-                                        // OUT Candidates: Sabse baad / latest punch for this date
-                                        const outCandidates = [];
-                                        if (bmOut) outCandidates.push(bmOut);
-                                        if (appOut && (nightShift || fmtDate(appOut) === dateStr)) outCandidates.push(appOut);
-                                        if (mpOut && (nightShift || fmtDate(mpOut) === dateStr)) outCandidates.push(mpOut);
-
-                                        // out1: Sabse baad / bada timestamp. Agar candidate nahi mila toh existing out1 / out2 (agar dateStr se match ho aur unapproved MP na ho)
                                         let effectiveOut = null;
-                                        if (outCandidates.length > 0) {
-                                            effectiveOut = new Date(Math.max(...outCandidates.map(d => d.getTime())));
-                                        } else if (!isMissPunchUnapproved) {
-                                            const exOut = parsePunchDate(atnShift?.atn_out1);
-                                            if (exOut && (nightShift || fmtDate(exOut) === dateStr)) {
-                                                effectiveOut = exOut;
-                                            } else if (atnShift?.out2 && (nightShift || fmtDate(parsePunchDate(atnShift.out2)) === dateStr)) {
-                                                effectiveOut = parsePunchDate(atnShift.out2);
+                                        let effectiveInStr = null;
+                                        let effectiveOutStr = null;
+                                        let rawInForCo = null;
+                                        let rawOutForCo = null;
+
+                                        if (isCoRecord) {
+                                            // ⭐ CO CASE: "iski date mat dekho use direct time dekho aur working hours check kar lo"
+                                            rawInForCo = atnShift?.atn_in1 ||
+                                                         atnShift?.in2 ||
+                                                         atnShift?.mp_in1 ||
+                                                         atnShift?.App_in1 ||
+                                                         punch?.in1 ||
+                                                         atnShift?.BM_IN1;
+
+                                            rawOutForCo = atnShift?.atn_out1 ||
+                                                          atnShift?.out2 ||
+                                                          atnShift?.mp_out1 ||
+                                                          atnShift?.App_out1 ||
+                                                          punch?.out1 ||
+                                                          atnShift?.BM_OUT1;
+
+                                            const inParts = extractTimeParts(rawInForCo);
+                                            const outParts = extractTimeParts(rawOutForCo);
+
+                                            if (inParts) {
+                                                effectiveInStr = buildSqlDateTimeOnDate(dateStr, inParts, 'IN');
+                                                effectiveIn = new Date(`${dateStr}T${String(inParts.hour).padStart(2, '0')}:${String(inParts.min).padStart(2, '0')}:00`);
                                             }
+                                            if (outParts) {
+                                                effectiveOutStr = buildSqlDateTimeOnDate(dateStr, outParts, 'OUT');
+                                                const outM = outParts.sec > 0 ? outParts.min + 1 : outParts.min;
+                                                const outH = outM >= 60 ? (outParts.hour + 1) % 24 : outParts.hour;
+                                                const finalM = outM >= 60 ? 0 : outM;
+                                                effectiveOut = new Date(`${dateStr}T${String(outH).padStart(2, '0')}:${String(finalM).padStart(2, '0')}:00`);
+                                            }
+                                        } else if (nightShift) {
+                                            // ⭐ NIGHT SHIFT: Unified candidate pool for cross-midnight Night Shift
+                                            const inCandidates = [];
+                                            if (bmIn) inCandidates.push(bmIn);
+                                            if (appIn) inCandidates.push(appIn);
+                                            if (mpIn) inCandidates.push(mpIn);
+                                            if (manIn) inCandidates.push(manIn);
+                                            if (!isMissPunchUnapproved || isLeaveApproved || isApproved) {
+                                                if (exIn) inCandidates.push(exIn);
+                                                if (exIn2) inCandidates.push(exIn2);
+                                            }
+
+                                            const outCandidates = [];
+                                            if (bmOut) outCandidates.push(bmOut);
+                                            if (appOut) outCandidates.push(appOut);
+                                            if (mpOut) outCandidates.push(mpOut);
+                                            if (manOut) outCandidates.push(manOut);
+                                            if (!isMissPunchUnapproved || isLeaveApproved || isApproved) {
+                                                if (exOut) outCandidates.push(exOut);
+                                                if (exOut2) outCandidates.push(exOut2);
+                                            }
+
+                                            if (inCandidates.length > 0) {
+                                                inCandidates.sort((a, b) => a.getTime() - b.getTime());
+                                                effectiveIn = inCandidates[0]; // Earliest IN punch
+                                            }
+
+                                            if (outCandidates.length > 0) {
+                                                // Adjust any out candidate that was recorded on dateStr instead of nextDateStr
+                                                const adjustedOuts = outCandidates.map(d => {
+                                                    const copy = new Date(d.getTime());
+                                                    if (effectiveIn && copy.getTime() <= effectiveIn.getTime()) {
+                                                        copy.setUTCDate(copy.getUTCDate() + 1);
+                                                    }
+                                                    return copy;
+                                                });
+                                                adjustedOuts.sort((a, b) => a.getTime() - b.getTime());
+                                                const latestOut = adjustedOuts[adjustedOuts.length - 1];
+                                                if (!effectiveIn || latestOut.getTime() > effectiveIn.getTime()) {
+                                                    effectiveOut = latestOut; // Latest OUT punch
+                                                }
+                                            }
+
+                                            effectiveInStr = effectiveIn ? toSqlDateTimeIn(effectiveIn) : null;
+                                            effectiveOutStr = effectiveOut ? toSqlDateTimeOut(effectiveOut) : null;
+                                        } else {
+                                            // ⭐ DAY SHIFT: Unified pool of ALL punches on this date across ALL sources!
+                                            // (Machine raw punches, Mobile app, Miss punch, Manual punch, Attendance table)
+                                            // in1 = Sabse chhota / earliest punch (e.g. 08:55)
+                                            // out1 = Sabse bada / latest punch (e.g. 19:00)
+                                            const dayPunchPool = [];
+
+                                            // 1. Machine Raw Punches
+                                            if (punch?.in1) {
+                                                const d = parsePunchDate(punch.in1, dateStr);
+                                                if (d) dayPunchPool.push(d);
+                                            }
+                                            if (punch?.out1) {
+                                                const d = parsePunchDate(punch.out1, dateStr);
+                                                if (d) dayPunchPool.push(d);
+                                            }
+                                            if (atnShift?.BM_IN1) {
+                                                const d = parsePunchDate(atnShift.BM_IN1, dateStr);
+                                                if (d) dayPunchPool.push(d);
+                                            }
+                                            if (atnShift?.BM_OUT1) {
+                                                const d = parsePunchDate(atnShift.BM_OUT1, dateStr);
+                                                if (d) dayPunchPool.push(d);
+                                            }
+
+                                            // 2. Mobile App Punches
+                                            if (appIn) dayPunchPool.push(appIn);
+                                            if (appOut) dayPunchPool.push(appOut);
+
+                                            // 3. Miss Punches (if not rejected)
+                                            if (mpIn) dayPunchPool.push(mpIn);
+                                            if (mpOut) dayPunchPool.push(mpOut);
+
+                                            // 4. Manual Punches
+                                            if (manIn) dayPunchPool.push(manIn);
+                                            if (manOut) dayPunchPool.push(manOut);
+
+                                            // 5. Existing Attendancetable Punches
+                                            if (!isMissPunchUnapproved || isLeaveApproved || isApproved) {
+                                                if (exIn) dayPunchPool.push(exIn);
+                                                if (exOut) dayPunchPool.push(exOut);
+                                                if (exIn2) dayPunchPool.push(exIn2);
+                                                if (exOut2) dayPunchPool.push(exOut2);
+                                            }
+
+                                            if (dayPunchPool.length > 0) {
+                                                dayPunchPool.sort((a, b) => a.getTime() - b.getTime());
+                                                // Sabse chhota (earliest) punch
+                                                effectiveIn = dayPunchPool[0];
+
+                                                // Sabse bada (latest) punch (agar multiple distinct punches hain)
+                                                const lastPunch = dayPunchPool[dayPunchPool.length - 1];
+                                                if (lastPunch.getTime() > effectiveIn.getTime()) {
+                                                    effectiveOut = lastPunch;
+                                                } else {
+                                                    effectiveOut = null; // Only 1 punch recorded on that date
+                                                }
+                                            }
+
+                                            effectiveInStr = effectiveIn ? toSqlDateTimeIn(effectiveIn) : null;
+                                            effectiveOutStr = effectiveOut ? toSqlDateTimeOut(effectiveOut) : null;
                                         }
 
-                                        // Approved Full-day Leave check: If employee has full-day approved leave and no punch, preserve leave
-                                        const isFullDayLeave = atnShift && (
-                                            ['PL', 'EL', 'CL', 'ML', 'SL', 'L'].includes(String(atnShift.current_status).trim().toUpperCase()) ||
-                                            (atnShift.leavevalue != null && Number(atnShift.leavevalue) >= 1)
-                                        );
-                                        if (isFullDayLeave && !effectiveIn) {
-                                            continue;
-                                        }
-
-                                        // Effective Punch Strings for duration, status, and DB updates (Without UTC/USA timezone shift)
-                                        const effectiveInStr = effectiveIn ? toSqlDateTimeIn(effectiveIn) : null;
-                                        const effectiveOutStr = effectiveOut ? toSqlDateTimeOut(effectiveOut) : null;
-
-                                        const hasIn = Boolean(effectiveIn);
-                                        const hasOut = Boolean(effectiveOut);
-                                        const isSameInOut = hasIn && hasOut && effectiveIn.getTime() === effectiveOut.getTime();
+                                        const hasIn = Boolean(effectiveInStr);
+                                        const hasOut = Boolean(effectiveOutStr);
+                                        const isSameInOut = hasIn && hasOut && effectiveIn && effectiveOut && effectiveIn.getTime() === effectiveOut.getTime();
                                         const punchCount = (hasIn && hasOut && !isSameInOut) ? 2 : ((hasIn || hasOut) ? 1 : 0);
 
                                         const effectivePunchObj = (hasIn || hasOut) ? {
@@ -1490,29 +1908,6 @@ async function GenerateAttendanceStatus(options = {}) {
                                             effectiveOutStr
                                         );
 
-                                        // Approved Miss Punch without biometric/app punches (e.g. Tour / Outdoor approved)
-                                        const isApprovedFullDayMissPunch = Boolean(
-                                            isApproved &&
-                                            atnShift &&
-                                            atnShift.mipunch_reason &&
-                                            atnShift.mispunch_name &&
-                                            !hasIn &&
-                                            !hasOut
-                                        );
-
-                                        const isApprovedHalfDayLeave = Boolean(
-                                            atnShift && (
-                                                Number(atnShift.Short_Lev) === 0.5 ||
-                                                (atnShift.mispunch_abbr && ['HPL', 'FHCL', 'HHCL', 'HHSL', 'HLWP', 'HWO'].includes(String(atnShift.mispunch_abbr).trim().toUpperCase())) ||
-                                                atnShift.firsthalfleavecode ||
-                                                atnShift.secondhalfleavecode ||
-                                                (atnShift.leavevalue != null && Number(atnShift.leavevalue) > 0 && Number(atnShift.leavevalue) < 1) ||
-                                                ['HPL', 'HEL', 'HCL', 'HSL'].includes(String(atnShift.current_status).trim().toUpperCase()) ||
-                                                String(atnShift.mipunch_reason).trim() === '120'
-                                            ) && (isApproved || atnShift.MAN_APPR === 'Y' || Number(atnShift.leavevalue) > 0)
-                                        );
-
-                                        let finalStatus = 'A';
                                         let hoursWorked = durationInfo ? durationInfo.workHoursDecimal : '0.00';
                                         let lateArrival = durationInfo ? durationInfo.lateMinutes : 0;
                                         let earlyDeparture = durationInfo ? durationInfo.earlyMinutes : 0;
@@ -1520,82 +1915,381 @@ async function GenerateAttendanceStatus(options = {}) {
                                         let presentValue = 0.0;
                                         let absentValue = 0.0;
                                         let leaveValue = 0.0;
+                                        let finalStatus = 'A';
 
-                                        if (isApprovedFullDayMissPunch) {
-                                            finalStatus = 'P';
-                                            hoursWorked = durationInfo ? durationInfo.shiftDurationHours : '8.00';
+                                        const rType = Number(employee.Relaxation_Type) || 0;
+                                        if (rType === 2) {
                                             lateArrival = 0;
                                             earlyDeparture = 0;
                                             totalLossHrs = '0.00';
-                                        } else if (isApprovedHalfDayLeave) {
-                                            const halfDayLeaveCode = (
-                                                atnShift.mispunch_abbr ||
-                                                (String(atnShift.mipunch_reason).trim() === '120' ? 'HPL' : '') ||
-                                                atnShift.firsthalfleavecode ||
-                                                atnShift.secondhalfleavecode ||
-                                                'HPL'
-                                            ).trim().toUpperCase();
-                                            finalStatus = halfDayLeaveCode;
+                                        } else if (rType === 1) {
+                                            earlyDeparture = 0;
+                                            totalLossHrs = minutesToHHMM(lateArrival);
+                                        }
 
-                                            // Worked duration check: at least 4:30 hours (270 mins) or half of shift
-                                            const halfThresholdMins = durationInfo ? Math.min(270, Math.floor(durationInfo.shiftDurationMinutes / 2)) : 270;
-                                            const workedHalfDay = Boolean(durationInfo && hasIn && hasOut && !isSameInOut && durationInfo.workMinutes >= halfThresholdMins);
+                                        // ⭐ 1. LEAVE CHECK (Assessable_Column IS NOT NULL in Misc_Mst, or leavevalue > 0, or leave status, or CO)
+                                        if (isLeaveApproved || isCoRecord) {
+                                            const isHalfDayLeave = Boolean(
+                                                (isCoRecord && (Number(atnShift.Short_Lev) === 0.5 || String(atnShift.mispunch_abbr).trim().toUpperCase() === 'HCO')) ||
+                                                (!isCoRecord && (
+                                                    Number(atnShift.Short_Lev) === 0.5 ||
+                                                    Number(atnShift.misc_assessable_column) === 3 ||
+                                                    (atnShift.leavevalue != null && Number(atnShift.leavevalue) > 0 && Number(atnShift.leavevalue) < 1) ||
+                                                    ['FHCL', 'FHSL', 'SHSL', 'HEL', 'HCO', 'HSL', 'HPL', 'HHCL', 'HHSL', 'HLWP', 'HWO'].includes(String(atnShift.mispunch_abbr).trim().toUpperCase())
+                                                ))
+                                            );
 
-                                            hoursWorked = durationInfo ? durationInfo.workHoursDecimal : '0.00';
-                                            lateArrival = durationInfo ? durationInfo.lateMinutes : 0;
-                                            earlyDeparture = durationInfo ? durationInfo.earlyMinutes : 0;
-                                            totalLossHrs = durationInfo ? minutesToHHMM(lateArrival + earlyDeparture) : '0.00';
+                                            let leaveHours = '0.00';
+                                            if (isCoRecord) {
+                                                // ⭐ CO: direct punch times se accurate hours calculate karo (date independent)
+                                                leaveHours = calcHoursFromDirectTimes(rawInForCo, rawOutForCo);
+                                                if ((!leaveHours || leaveHours === '0.00') && atnShift?.hoursworked && Number(atnShift.hoursworked) > 0) {
+                                                    leaveHours = clampDec52(atnShift.hoursworked);
+                                                }
+                                                if ((!leaveHours || leaveHours === '0.00') && durationInfo && durationInfo.shiftDurationHours) {
+                                                    leaveHours = durationInfo.shiftDurationHours;
+                                                }
+                                            } else {
+                                                if (hasIn && hasOut && !isSameInOut && durationInfo && durationInfo.workMinutes > 0) {
+                                                    leaveHours = durationInfo.workHoursDecimal;
+                                                } else if (effectiveIn && effectiveOut && effectiveIn.getTime() !== effectiveOut.getTime()) {
+                                                    let diffMs = effectiveOut.getTime() - effectiveIn.getTime();
+                                                    if (diffMs < 0 && (durationInfo ? durationInfo.isNightShift : nightShift)) {
+                                                        diffMs += 24 * 60 * 60000;
+                                                    }
+                                                    if (diffMs > 0) {
+                                                        leaveHours = minutesToHHMM(Math.floor(diffMs / 60000));
+                                                    }
+                                                }
+                                                if ((!leaveHours || leaveHours === '0.00') && atnShift?.hoursworked && Number(atnShift.hoursworked) > 0) {
+                                                    leaveHours = clampDec52(atnShift.hoursworked);
+                                                }
+                                            }
 
-                                            const rType = Number(employee.Relaxation_Type) || 0;
-                                            if (rType === 2) {
+                                            if (isHalfDayLeave) {
+                                                // Half Day Leave evaluation
+                                                const abbr = String(atnShift.mispunch_abbr || '').trim().toUpperCase();
+                                                const reason = Number(atnShift.mipunch_reason) || 0;
+                                                let suffix = '';
+                                                if (isCoRecord || abbr.includes('CO') || [9, 104].includes(reason)) {
+                                                    suffix = 'CO';
+                                                } else if (abbr.includes('SL') || [6, 121, 122, 123].includes(reason) || atnShift.firsthalfleavecode === 'SL' || atnShift.secondhalfleavecode === 'SL') {
+                                                    suffix = 'SL';
+                                                } else if (abbr.includes('CL') || [4, 10, 15].includes(reason) || atnShift.firsthalfleavecode === 'CL' || atnShift.secondhalfleavecode === 'CL') {
+                                                    suffix = 'CL';
+                                                } else if (abbr.includes('EL') || abbr.includes('PL') || [5, 120].includes(reason)) {
+                                                    suffix = 'EL';
+                                                }
+
+                                                const halfThresholdMins = durationInfo ? Math.min(270, Math.floor(durationInfo.shiftDurationMinutes / 2)) : 270;
+                                                const workedHalfDay = Boolean(durationInfo && hasIn && hasOut && !isSameInOut && durationInfo.workMinutes >= halfThresholdMins);
+
+                                                if (workedHalfDay) {
+                                                    finalStatus = suffix ? `P-${suffix}` : 'P';
+                                                    presentValue = 1.0;
+                                                    leaveValue = 0.5;
+                                                    absentValue = 0.0;
+                                                } else {
+                                                    finalStatus = suffix ? `P-${suffix}` : (abbr || 'HLF');
+                                                    presentValue = 0.5;
+                                                    leaveValue = 0.5;
+                                                    absentValue = 0.5;
+                                                }
+
+                                                let leaveInStr = effectiveInStr || (atnShift?.atn_in1 ? toSqlDateTimeIn(atnShift.atn_in1) : null);
+                                                let leaveOutStr = effectiveOutStr || (atnShift?.atn_out1 ? toSqlDateTimeOut(atnShift.atn_out1) : null);
+                                                if (Number(leaveHours) > 0 || (leaveHours && leaveHours !== '0.00')) {
+                                                    if (!leaveInStr) leaveInStr = durationInfo ? toSqlDateTimeIn(durationInfo.shiftStartDate) : toSqlDateTimeIn(`${dateStr} ${sStart.timeStr}:00`);
+                                                    if (!leaveOutStr) leaveOutStr = durationInfo ? toSqlDateTimeOut(durationInfo.shiftEndDate) : toSqlDateTimeOut(`${dateStr} ${sEnd.timeStr}:00`);
+                                                }
+
+                                                dayEvaluations.push({
+                                                    dateStr,
+                                                    type: 'WORKING',
+                                                    isAbsent: false,
+                                                    data: {
+                                                        dateStr,
+                                                        in1: leaveInStr,
+                                                        out1: leaveOutStr,
+                                                        bmIn: bmIn ? toSqlDateTimeIn(bmIn) : null,
+                                                        bmOut: bmOut ? toSqlDateTimeOut(bmOut) : null,
+                                                        status: finalStatus,
+                                                        nightShift: durationInfo ? durationInfo.isNightShift : false,
+                                                        hoursWorked: leaveHours,
+                                                        lateArrival: lateArrival,
+                                                        earlyDeparture: earlyDeparture,
+                                                        totalLossHrs: totalLossHrs,
+                                                        presentValue: presentValue,
+                                                        absentValue: absentValue,
+                                                        leaveValue: leaveValue,
+                                                        woValue: 0.0,
+                                                        holidayValue: 0.0
+                                                    }
+                                                });
+                                                continue;
+                                            } else {
+                                                // Full Day Leave evaluation
+                                                const rawLeaveAbbr = isCoRecord ? 'CO' : (
+                                                    (atnShift.mispunch_abbr && atnShift.mispunch_abbr !== 'ACTIVE')
+                                                        ? atnShift.mispunch_abbr
+                                                        : (atnShift.current_status || atnShift.leavecode || atnShift.leavetype || 'CL')
+                                                );
+                                                finalStatus = String(rawLeaveAbbr).trim().toUpperCase();
+
+                                                leaveValue = 1.0;
+                                                presentValue = (finalStatus === 'LWP' ? 0.0 : 1.0);
+                                                absentValue = (finalStatus === 'LWP' ? 1.0 : 0.0);
+
+                                                let leaveInStr = effectiveInStr || (atnShift?.atn_in1 ? toSqlDateTimeIn(atnShift.atn_in1) : null);
+                                                let leaveOutStr = effectiveOutStr || (atnShift?.atn_out1 ? toSqlDateTimeOut(atnShift.atn_out1) : null);
+                                                if (Number(leaveHours) > 0 || (leaveHours && leaveHours !== '0.00')) {
+                                                    if (!leaveInStr) leaveInStr = durationInfo ? toSqlDateTimeIn(durationInfo.shiftStartDate) : toSqlDateTimeIn(`${dateStr} ${sStart.timeStr}:00`);
+                                                    if (!leaveOutStr) leaveOutStr = durationInfo ? toSqlDateTimeOut(durationInfo.shiftEndDate) : toSqlDateTimeOut(`${dateStr} ${sEnd.timeStr}:00`);
+                                                }
+
+                                                dayEvaluations.push({
+                                                    dateStr,
+                                                    type: 'WORKING',
+                                                    isAbsent: false,
+                                                    data: {
+                                                        dateStr,
+                                                        in1: leaveInStr,
+                                                        out1: leaveOutStr,
+                                                        bmIn: bmIn ? toSqlDateTimeIn(bmIn) : null,
+                                                        bmOut: bmOut ? toSqlDateTimeOut(bmOut) : null,
+                                                        status: finalStatus,
+                                                        nightShift: durationInfo ? durationInfo.isNightShift : false,
+                                                        hoursWorked: leaveHours,
+                                                        lateArrival: 0,
+                                                        earlyDeparture: 0,
+                                                        totalLossHrs: '0.00',
+                                                        presentValue: presentValue,
+                                                        absentValue: absentValue,
+                                                        leaveValue: leaveValue,
+                                                        woValue: 0.0,
+                                                        holidayValue: 0.0
+                                                    }
+                                                });
+                                                continue;
+                                            }
+                                        }
+                                        // ⭐ 2. DYNAMIC WEEKLY OFF CHECK (strictly from EMPLOYEEMASTER according to employee's assigned WEEKLYOFF)
+                                        if (isWeeklyOff(dateStr, employee.WEEKLYOFF, policy.weekly_off_days)) {
+                                            const isPresentOnWo = Boolean(
+                                                (hasIn && hasOut && !isSameInOut) ||
+                                                (durationInfo && durationInfo.workMinutes > 0) ||
+                                                hasIn || hasOut || bmIn || bmOut
+                                            );
+
+                                            if (isPresentOnWo) {
+                                                // Employee present and worked on Weekly Off: mark WOP, presentValue = 1.0, woValue = 1.0
+                                                finalStatus = 'WOP';
+                                                presentValue = 1.0;
+                                                woValue = 1.0;
+                                                absentValue = 0.0;
+                                                leaveValue = 0.0;
+                                                let wopIn = effectiveInStr || (bmIn ? toSqlDateTimeIn(bmIn) : (durationInfo ? toSqlDateTimeIn(durationInfo.shiftStartDate) : toSqlDateTimeIn(`${dateStr} ${sStart.timeStr}:00`)));
+                                                let wopOut = effectiveOutStr || (bmOut ? toSqlDateTimeOut(bmOut) : (durationInfo ? toSqlDateTimeOut(durationInfo.shiftEndDate) : toSqlDateTimeOut(`${dateStr} ${sEnd.timeStr}:00`)));
+                                                dayEvaluations.push({
+                                                    dateStr,
+                                                    type: 'WORKING',
+                                                    isAbsent: false,
+                                                    data: {
+                                                        dateStr,
+                                                        in1: wopIn,
+                                                        out1: wopOut,
+                                                        bmIn: bmIn ? toSqlDateTimeIn(bmIn) : null,
+                                                        bmOut: bmOut ? toSqlDateTimeOut(bmOut) : null,
+                                                        status: 'WOP',
+                                                        nightShift: durationInfo ? durationInfo.isNightShift : false,
+                                                        hoursWorked: durationInfo ? durationInfo.workHoursDecimal : '8.00',
+                                                        lateArrival: 0,
+                                                        earlyDeparture: 0,
+                                                        totalLossHrs: '0.00',
+                                                        presentValue: 1.0,
+                                                        absentValue: 0.0,
+                                                        leaveValue: 0.0,
+                                                        woValue: 1.0,
+                                                        holidayValue: 0.0
+                                                    }
+                                                });
+                                                continue;
+                                            } else {
+                                                // Normal WO (no punches): subject to sandwich policy
+                                                dayEvaluations.push({
+                                                    dateStr,
+                                                    type: 'WO',
+                                                    bmIn: bmIn,
+                                                    bmOut: bmOut
+                                                });
+                                                continue;
+                                            }
+                                        }
+
+                                        // ⭐ 3. HOLIDAY CHECK
+                                        const holiday = checkEmployeeHolidayInMemory(holidays, employee, dateStr);
+                                        if (holiday) {
+                                            const fullThresholdMins = durationInfo && durationInfo.shiftDurationMinutes > 0 ? Math.min(540, durationInfo.shiftDurationMinutes) : 540;
+                                            const workedFullDayOnHol = Boolean(hasIn && hasOut && !isSameInOut && durationInfo && durationInfo.workMinutes >= fullThresholdMins);
+
+                                            if (workedFullDayOnHol) {
+                                                let hpIn = effectiveInStr || (durationInfo ? toSqlDateTimeIn(durationInfo.shiftStartDate) : toSqlDateTimeIn(`${dateStr} ${sStart.timeStr}:00`));
+                                                let hpOut = effectiveOutStr || (durationInfo ? toSqlDateTimeOut(durationInfo.shiftEndDate) : toSqlDateTimeOut(`${dateStr} ${sEnd.timeStr}:00`));
+                                                dayEvaluations.push({
+                                                    dateStr,
+                                                    type: 'WORKING',
+                                                    isAbsent: false,
+                                                    data: {
+                                                        dateStr,
+                                                        in1: hpIn,
+                                                        out1: hpOut,
+                                                        bmIn: bmIn ? toSqlDateTimeIn(bmIn) : null,
+                                                        bmOut: bmOut ? toSqlDateTimeOut(bmOut) : null,
+                                                        status: 'HP',
+                                                        nightShift: durationInfo ? durationInfo.isNightShift : false,
+                                                        hoursWorked: durationInfo.workHoursDecimal,
+                                                        lateArrival: 0,
+                                                        earlyDeparture: 0,
+                                                        totalLossHrs: '0.00',
+                                                        presentValue: 1.0,
+                                                        absentValue: 0.0,
+                                                        leaveValue: 0.0,
+                                                        woValue: 0.0,
+                                                        holidayValue: 1.0
+                                                    }
+                                                });
+                                                continue;
+                                            } else if (durationInfo && durationInfo.workMinutes > 0) {
+                                                let holIn = effectiveInStr || (durationInfo ? toSqlDateTimeIn(durationInfo.shiftStartDate) : toSqlDateTimeIn(`${dateStr} ${sStart.timeStr}:00`));
+                                                let holOut = effectiveOutStr || (durationInfo ? toSqlDateTimeOut(durationInfo.shiftEndDate) : toSqlDateTimeOut(`${dateStr} ${sEnd.timeStr}:00`));
+                                                dayEvaluations.push({
+                                                    dateStr,
+                                                    type: 'HOLIDAY_WORKED',
+                                                    isAbsent: false,
+                                                    data: {
+                                                        dateStr,
+                                                        in1: holIn,
+                                                        out1: holOut,
+                                                        bmIn: bmIn ? toSqlDateTimeIn(bmIn) : null,
+                                                        bmOut: bmOut ? toSqlDateTimeOut(bmOut) : null,
+                                                        status: 'H',
+                                                        nightShift: durationInfo ? durationInfo.isNightShift : false,
+                                                        hoursWorked: durationInfo.workHoursDecimal,
+                                                        lateArrival: 0,
+                                                        earlyDeparture: 0,
+                                                        totalLossHrs: '0.00',
+                                                        presentValue: 1.0,
+                                                        absentValue: 0.0,
+                                                        leaveValue: 0.0,
+                                                        woValue: 0.0,
+                                                        holidayValue: 1.0
+                                                    }
+                                                });
+                                                continue;
+                                            } else {
+                                                dayEvaluations.push({
+                                                    dateStr,
+                                                    type: 'HOLIDAY',
+                                                    bmIn: bmIn,
+                                                    bmOut: bmOut
+                                                });
+                                                continue;
+                                            }
+                                        }
+
+                                        // ⭐ 4. MISPUNCH CHECK (Assessable_Column IS NULL in Misc_Mst)
+                                        const isApprovedMispunch = Boolean(
+                                            isApproved &&
+                                            atnShift &&
+                                            atnShift.mipunch_reason &&
+                                            atnShift.misc_assessable_column == null
+                                        );
+
+                                        if (isApprovedMispunch) {
+                                            if (!hasIn && !hasOut) {
+                                                // Full-day approved mispunch / Tour / OD without raw punch
+                                                finalStatus = 'P';
+                                                hoursWorked = durationInfo ? durationInfo.shiftDurationHours : '8.00';
                                                 lateArrival = 0;
                                                 earlyDeparture = 0;
                                                 totalLossHrs = '0.00';
-                                            } else if (rType === 1) {
-                                                earlyDeparture = 0;
-                                                totalLossHrs = minutesToHHMM(lateArrival);
-                                            }
-
-                                            if (workedHalfDay) {
-                                                // Half Day Present + Half Day Leave (status = 'P', presentvalue = 1.0, leavevalue = 0.5, absentvalue = 0.0, earlydeparture calculated)
-                                                finalStatus = 'P';
                                                 presentValue = 1.0;
-                                                leaveValue = 0.5;
                                                 absentValue = 0.0;
-                                            } else {
-                                                // Half Day Leave + Half Day Absent (punches missing or worked < 4:30 hrs)
-                                                finalStatus = halfDayLeaveCode;
-                                                presentValue = 0.0;
-                                                leaveValue = 0.5;
-                                                absentValue = 0.5;
-                                            }
-                                        } else if (isApproved && atnShift?.mipunch_reason && (hasIn || hasOut)) {
-                                            // Approved regular miss punch (e.g. Tour / Outdoor / MisPunch reason = 1) with punches
-                                            if (hasIn && hasOut && !isSameInOut) {
+                                                if (!effectiveInStr && durationInfo) effectiveInStr = toSqlDateTimeIn(durationInfo.shiftStartDate);
+                                                if (!effectiveOutStr && durationInfo) effectiveOutStr = toSqlDateTimeOut(durationInfo.shiftEndDate);
+                                            } else if (hasIn && hasOut && !isSameInOut) {
+                                                // Both punches exist: Evaluate against policy status rules (P, P10, HLF, etc.)
                                                 hoursWorked = durationInfo.workHoursDecimal;
                                                 lateArrival = durationInfo.lateMinutes;
                                                 earlyDeparture = durationInfo.earlyMinutes;
                                                 totalLossHrs = minutesToHHMM(lateArrival + earlyDeparture);
-                                                const fullThresholdMins = durationInfo.shiftDurationMinutes > 0 ? durationInfo.shiftDurationMinutes : 540;
-                                                const halfThresholdMins = Math.min(270, Math.floor(fullThresholdMins / 2));
-                                                if (durationInfo.workMinutes >= fullThresholdMins) {
-                                                    finalStatus = 'P';
-                                                } else if (durationInfo.workMinutes >= halfThresholdMins) {
-                                                    finalStatus = 'HD';
+
+                                                const statusResult = resolveStatusForDay(
+                                                    effectivePunchObj,
+                                                    durationInfo.shiftStartDate,
+                                                    durationInfo.shiftEndDate,
+                                                    statusRules,
+                                                    employee.Relaxation_Type,
+                                                    ruleUsageCounts
+                                                );
+                                                finalStatus = (statusResult.status || '').trim().toUpperCase();
+
+                                                const matchedRule = statusRules.find(r => (r.desc_code || '').trim().toUpperCase() === finalStatus);
+                                                const isHalfDay = ['HD', 'HLF', 'PHD', 'P1F', 'P2F'].includes(finalStatus) || Boolean(matchedRule?.HalfDay);
+                                                if (isHalfDay) {
+                                                    presentValue = 0.5;
+                                                    absentValue = 0.5;
+                                                } else if (finalStatus === 'A' || Boolean(matchedRule?.Absent)) {
+                                                    presentValue = 0.0;
+                                                    absentValue = 1.0;
                                                 } else {
-                                                    finalStatus = 'A';
+                                                    presentValue = 1.0;
+                                                    absentValue = 0.0;
                                                 }
                                             } else {
-                                                // Single punch approved under miss punch
-                                                if (hasIn) {
-                                                    lateArrival = Math.max(0, Math.floor((effectiveIn - durationInfo.shiftStartDate) / 60000));
-                                                    totalLossHrs = minutesToHHMM(lateArrival);
+                                                // Single punch approved mispunch
+                                                lateArrival = durationInfo ? durationInfo.lateMinutes : 0;
+                                                earlyDeparture = durationInfo ? durationInfo.earlyMinutes : 0;
+                                                totalLossHrs = minutesToHHMM(lateArrival + earlyDeparture);
+                                                hoursWorked = durationInfo ? durationInfo.shiftDurationHours : '8.00';
+                                                if (!effectiveInStr && durationInfo) effectiveInStr = toSqlDateTimeIn(durationInfo.shiftStartDate);
+                                                if (!effectiveOutStr && durationInfo) effectiveOutStr = toSqlDateTimeOut(durationInfo.shiftEndDate);
+
+                                                const p10Rule = statusRules.find(r => (r.desc_code || '').trim().toUpperCase() === 'P10');
+                                                const maxLateP10 = Number(p10Rule?.late_come ?? 10);
+                                                const allowDaysP10 = Number(p10Rule?.allow_days ?? 5);
+                                                const p10Used = ruleUsageCounts ? (ruleUsageCounts.get('P10') || 0) : 0;
+
+                                                if (lateArrival <= 0) {
+                                                    finalStatus = 'P';
+                                                    presentValue = 1.0;
+                                                    absentValue = 0.0;
+                                                } else if (lateArrival <= maxLateP10 && p10Used < allowDaysP10) {
+                                                    finalStatus = 'P10';
+                                                    presentValue = 1.0;
+                                                    absentValue = 0.0;
+                                                    if (ruleUsageCounts) ruleUsageCounts.set('P10', p10Used + 1);
+                                                } else {
+                                                    const halfRule = statusRules.find(r => r.HalfDay === 1 || r.HalfDay === true || r.half === '1' || ['HLF', 'HD'].includes((r.desc_code || '').trim().toUpperCase()));
+                                                    const maxLateHlf = Number(halfRule?.late_come ?? 300);
+                                                    if (lateArrival <= maxLateHlf) {
+                                                        finalStatus = halfRule?.desc_code || 'HLF';
+                                                        presentValue = 0.5;
+                                                        absentValue = 0.5;
+                                                        if (ruleUsageCounts) {
+                                                            const hUsed = ruleUsageCounts.get(finalStatus) || 0;
+                                                            ruleUsageCounts.set(finalStatus, hUsed + 1);
+                                                        }
+                                                    } else {
+                                                        finalStatus = 'A';
+                                                        presentValue = 0.0;
+                                                        absentValue = 1.0;
+                                                        hoursWorked = '0.00';
+                                                    }
                                                 }
-                                                hoursWorked = durationInfo.shiftDurationHours;
-                                                finalStatus = 'P';
                                             }
                                         } else {
-                                            // Normal policy evaluation
+                                            // ⭐ 5. NORMAL WORKING DAY POLICY EVALUATION
                                             const statusResult = resolveStatusForDay(
                                                 effectivePunchObj,
                                                 durationInfo.shiftStartDate,
@@ -1606,30 +2300,29 @@ async function GenerateAttendanceStatus(options = {}) {
                                             );
                                             finalStatus = (statusResult.status || '').trim().toUpperCase();
 
-                                            const rType = Number(employee.Relaxation_Type) || 0;
                                             if (rType === 2) {
                                                 lateArrival = 0;
                                                 earlyDeparture = 0;
                                                 totalLossHrs = '0.00';
                                                 if (!hasIn || !hasOut || isSameInOut) {
                                                     hoursWorked = durationInfo.shiftDurationHours;
+                                                    if (!effectiveInStr && durationInfo) effectiveInStr = toSqlDateTimeIn(durationInfo.shiftStartDate);
+                                                    if (!effectiveOutStr && durationInfo) effectiveOutStr = toSqlDateTimeOut(durationInfo.shiftEndDate);
                                                 }
                                             } else if (rType === 1) {
                                                 earlyDeparture = 0;
                                                 totalLossHrs = minutesToHHMM(lateArrival);
                                                 if (!hasOut || isSameInOut) {
                                                     hoursWorked = durationInfo.shiftDurationHours;
+                                                    if (!effectiveOutStr && durationInfo) effectiveOutStr = toSqlDateTimeOut(durationInfo.shiftEndDate);
                                                 }
                                             }
-                                        }
 
-                                        // ⭐ Calculate presentvalue, absentvalue, leavevalue based on status and leave (if not already handled by isApprovedHalfDayLeave)
-                                        if (!isApprovedHalfDayLeave) {
                                             const matchedRule = statusRules.find(r => (r.desc_code || '').trim().toUpperCase() === finalStatus);
                                             const hasCustomVal = matchedRule?.PresentValue != null || matchedRule?.AbsentValue != null;
                                             const isPresent = finalStatus === 'P' || Boolean(matchedRule?.Present);
                                             const isAbsent = finalStatus === 'A' || Boolean(matchedRule?.Absent);
-                                            const isHalfDay = ['HD', 'HLF', 'PHD', 'P1F', 'P2F', 'HPL', 'FHCL', 'HHCL', 'HHSL', 'HLWP', 'HWO'].includes(finalStatus) || Boolean(matchedRule?.HalfDay);
+                                            const isHalfDay = ['HD', 'HLF', 'PHD', 'P1F', 'P2F'].includes(finalStatus) || Boolean(matchedRule?.HalfDay);
 
                                             if (hasCustomVal) {
                                                 presentValue = matchedRule?.PresentValue != null ? Number(matchedRule.PresentValue) : (isAbsent ? 0.0 : 1.0);
@@ -1640,34 +2333,14 @@ async function GenerateAttendanceStatus(options = {}) {
                                                 absentValue = 0.0;
                                                 leaveValue = 0.0;
                                             } else if (isHalfDay) {
-                                                // Check if employee has half-day PL / Leave on this date
-                                                const hasHalfDayLeave = Boolean(
-                                                    atnShift && (
-                                                        atnShift.firsthalfleavecode ||
-                                                        atnShift.secondhalfleavecode ||
-                                                        atnShift.leavecode ||
-                                                        atnShift.leavetype ||
-                                                        (atnShift.leavevalue != null && Number(atnShift.leavevalue) > 0) ||
-                                                        ['HPL', 'HEL', 'PL', 'EL', 'CL', 'SL'].includes(String(atnShift.current_status).trim().toUpperCase())
-                                                    )
-                                                );
-
-                                                if (hasHalfDayLeave) {
-                                                    // Half Day Present + Half Day Leave (1.0 Present, 0.5 Leave, 0 Absent)
-                                                    presentValue = 1.0;
-                                                    leaveValue = 0.5;
-                                                    absentValue = 0.0;
-                                                } else {
-                                                    // Normal Half Day: Half Day Present + Half Day Absent (0.5 Present, 0.5 Absent, 0 Leave)
-                                                    presentValue = 0.5;
-                                                    absentValue = 0.5;
-                                                    leaveValue = 0.0;
-                                                }
+                                                presentValue = 0.5;
+                                                absentValue = 0.5;
+                                                leaveValue = 0.0;
                                             } else if (isAbsent) {
                                                 presentValue = 0.0;
                                                 absentValue = 1.0;
                                                 leaveValue = 0.0;
-                                                hoursWorked = '0.00';
+                                                hoursWorked = (durationInfo && durationInfo.workMinutes > 0) ? durationInfo.workHoursDecimal : '0.00';
                                                 lateArrival = 0;
                                                 earlyDeparture = 0;
                                                 totalLossHrs = '0.00';
@@ -1683,14 +2356,26 @@ async function GenerateAttendanceStatus(options = {}) {
                                             }
                                         }
 
+                                        let finalInStr = effectiveInStr;
+                                        let finalOutStr = effectiveOutStr;
+                                        const numHours = Number(hoursWorked) || 0;
+                                        if (numHours > 0 || (hoursWorked && hoursWorked !== '0.00')) {
+                                            if (!finalInStr) {
+                                                finalInStr = durationInfo ? toSqlDateTimeIn(durationInfo.shiftStartDate) : toSqlDateTimeIn(`${dateStr} ${sStart.timeStr}:00`);
+                                            }
+                                            if (!finalOutStr) {
+                                                finalOutStr = durationInfo ? toSqlDateTimeOut(durationInfo.shiftEndDate) : toSqlDateTimeOut(`${dateStr} ${sEnd.timeStr}:00`);
+                                            }
+                                        }
+
                                         dayEvaluations.push({
                                             dateStr,
                                             type: 'WORKING',
                                             isAbsent: finalStatus === 'A',
                                             data: {
                                                 dateStr,
-                                                in1: effectiveInStr,
-                                                out1: effectiveOutStr,
+                                                in1: finalInStr,
+                                                out1: finalOutStr,
                                                 bmIn: bmIn ? toSqlDateTimeIn(bmIn) : null,
                                                 bmOut: bmOut ? toSqlDateTimeOut(bmOut) : null,
                                                 status: finalStatus,
@@ -1717,7 +2402,7 @@ async function GenerateAttendanceStatus(options = {}) {
                                         if (item.type === 'OUT_OF_SERVICE') {
                                             continue;
                                         }
-                                        if (item.type === 'WORKING') {
+                                        if (item.type === 'WORKING' || item.type === 'WO_WORKED' || item.type === 'HOLIDAY_WORKED') {
                                             dayUpdates.push(item.data);
                                             logger.addImpact("ATTENDANCE_UPDATED", employee.EMPCODE, item.data.status);
                                             continue;
@@ -1725,29 +2410,119 @@ async function GenerateAttendanceStatus(options = {}) {
 
                                         let isSandwich = false;
                                         if (isSandwichEnabled) {
-                                            // Find preceding working day
+                                            // 1. Find preceding working day within current cycle
                                             let prevIsAbsent = false;
                                             let foundPrev = false;
                                             for (let i = idx - 1; i >= 0; i--) {
                                                 const prev = dayEvaluations[i];
                                                 if (prev.type === 'OUT_OF_SERVICE') break;
-                                                if (prev.type === 'WORKING') {
+                                                if (prev.type === 'WORKING' || prev.type === 'WO_WORKED' || prev.type === 'HOLIDAY_WORKED') {
                                                     foundPrev = true;
                                                     prevIsAbsent = Boolean(prev.isAbsent);
                                                     break;
                                                 }
                                             }
 
-                                            // Find succeeding working day
+                                            // ⭐ If preceding working day not found in current cycle (e.g. 26th is WO at cycle start),
+                                            // look back at previous cycle's attendance (25th, 24th, etc.) from attendanceShiftsMap!
+                                            if (!foundPrev) {
+                                                const parts = item.dateStr.split('-').map(Number);
+                                                const curDate = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+                                                for (let d = 1; d <= 7; d++) {
+                                                    const prevDate = new Date(curDate);
+                                                    prevDate.setUTCDate(prevDate.getUTCDate() - d);
+                                                    const prevDateStr = `${prevDate.getUTCFullYear()}-${String(prevDate.getUTCMonth() + 1).padStart(2, '0')}-${String(prevDate.getUTCDate()).padStart(2, '0')}`;
+
+                                                    // Guard: Joinee date check (before joining, cannot be marked absent)
+                                                    if (employee.CURRENTJOINDATE) {
+                                                        const joinDateStr = fmtDate(employee.CURRENTJOINDATE);
+                                                        if (joinDateStr && joinDateStr > prevDateStr) {
+                                                            break;
+                                                        }
+                                                    }
+
+                                                    const prevAtn = attendanceShiftsMap.get(`${empCodeTrimmed}_${prevDateStr}`);
+                                                    if (prevAtn) {
+                                                        const st = String(prevAtn.current_status || '').trim().toUpperCase();
+                                                        const isWoDay = isWeeklyOff(prevDateStr, employee.WEEKLYOFF, policy.weekly_off_days);
+                                                        // If it's a Weekly off or Holiday, continue looking further back
+                                                        if (st === 'WO' || st === 'H' || st === 'HP' || isWoDay) {
+                                                            continue;
+                                                        }
+                                                        foundPrev = true;
+                                                        const isLeave = Boolean(
+                                                            prevAtn.misc_assessable_column != null ||
+                                                            (prevAtn.leavevalue != null && Number(prevAtn.leavevalue) > 0) ||
+                                                            ['PL', 'EL', 'CL', 'ML', 'SL', 'CO'].includes(st) ||
+                                                            ['FHCL', 'FHSL', 'SHSL', 'HEL', 'HCO', 'HSL', 'HPL', 'HHCL', 'HHSL'].includes(String(prevAtn.mispunch_abbr || '').trim().toUpperCase())
+                                                        );
+                                                        if (isLeave) {
+                                                            prevIsAbsent = false;
+                                                        } else if (st === 'A') {
+                                                            prevIsAbsent = true;
+                                                        } else {
+                                                            // P, WOP, HLF, etc.
+                                                            prevIsAbsent = false;
+                                                        }
+                                                        break;
+                                                    }
+                                                }
+                                            }
+
+                                            // 2. Find succeeding working day within current cycle
                                             let nextIsAbsent = false;
                                             let foundNext = false;
                                             for (let i = idx + 1; i < dayEvaluations.length; i++) {
                                                 const next = dayEvaluations[i];
                                                 if (next.type === 'OUT_OF_SERVICE') break;
-                                                if (next.type === 'WORKING') {
+                                                if (next.type === 'WORKING' || next.type === 'WO_WORKED' || next.type === 'HOLIDAY_WORKED') {
                                                     foundNext = true;
                                                     nextIsAbsent = Boolean(next.isAbsent);
                                                     break;
+                                                }
+                                            }
+
+                                            // ⭐ If succeeding working day not found in current cycle (e.g. 25th is WO at cycle end),
+                                            // look forward at next cycle's attendance (26th, 27th, etc.) from attendanceShiftsMap!
+                                            if (!foundNext) {
+                                                const parts = item.dateStr.split('-').map(Number);
+                                                const curDate = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+                                                for (let d = 1; d <= 7; d++) {
+                                                    const nextDate = new Date(curDate);
+                                                    nextDate.setUTCDate(nextDate.getUTCDate() + d);
+                                                    const nextDateStr = `${nextDate.getUTCFullYear()}-${String(nextDate.getUTCMonth() + 1).padStart(2, '0')}-${String(nextDate.getUTCDate()).padStart(2, '0')}`;
+
+                                                    // Guard: Last working date check (after leaving, cannot be marked absent)
+                                                    if (employee.LASTWOR_DATE) {
+                                                        const lastWorStr = fmtDate(employee.LASTWOR_DATE);
+                                                        if (lastWorStr && lastWorStr < nextDateStr) {
+                                                            break;
+                                                        }
+                                                    }
+
+                                                    const nextAtn = attendanceShiftsMap.get(`${empCodeTrimmed}_${nextDateStr}`);
+                                                    if (nextAtn) {
+                                                        const st = String(nextAtn.current_status || '').trim().toUpperCase();
+                                                        const isNextWoDay = isWeeklyOff(nextDateStr, employee.WEEKLYOFF, policy.weekly_off_days);
+                                                        if (st === 'WO' || st === 'H' || st === 'HP' || isNextWoDay) {
+                                                            continue;
+                                                        }
+                                                        foundNext = true;
+                                                        const isLeave = Boolean(
+                                                            nextAtn.misc_assessable_column != null ||
+                                                            (nextAtn.leavevalue != null && Number(nextAtn.leavevalue) > 0) ||
+                                                            ['PL', 'EL', 'CL', 'ML', 'SL', 'CO'].includes(st) ||
+                                                            ['FHCL', 'FHSL', 'SHSL', 'HEL', 'HCO', 'HSL', 'HPL', 'HHCL', 'HHSL'].includes(String(nextAtn.mispunch_abbr || '').trim().toUpperCase())
+                                                        );
+                                                        if (isLeave) {
+                                                            nextIsAbsent = false;
+                                                        } else if (st === 'A') {
+                                                            nextIsAbsent = true;
+                                                        } else {
+                                                            nextIsAbsent = false;
+                                                        }
+                                                        break;
+                                                    }
                                                 }
                                             }
 

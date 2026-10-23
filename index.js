@@ -27,12 +27,10 @@ const eicherRoute = require("./api/eicher_API")
 const defaultMst = require("./api/miscApi");
 const employeeImport = require("./api/employeeImport"); 
 const employeeReRunAPI = require("./api/employeeReRunAPI")
-const AttendancePolicyAPI = require("./api/AttendancePolicyAPI")
-const CEO_HRMS_Dashboard = require("./api/CO_DashboardAPI")
-const hrmsreports = require("./api/hrmsreportAPI")
-
-
-
+const AttendancePolicyAPI = require("./api/AttendancePolicyAPI");
+const CEO_HRMS_DashboardAPI = require("./api/CEO_HRMS_DashboardAPI");
+const dealerAPI = require("./api/dealerAPI");
+const galaGPS_API = require("./api/GalaGPS_API");
 
 const errorLogger = require("./errorLogger");
 
@@ -149,13 +147,10 @@ app.use("/eicher", eicherRoute);
 app.use("/misc", defaultMst);
 app.use("/attendance",employeeReRunAPI)
 app.use("/admin",AttendancePolicyAPI)
-app.use("/employee",CEO_HRMS_Dashboard);
-app.use("/dashboards",CEO_HRMS_Dashboard);
-app.use("/hrmsreport",hrmsreports);
-
-
-
-
+app.use("/dashboards", CEO_HRMS_DashboardAPI);
+app.use("/dealer", dealerAPI);
+app.use("/galagps", galaGPS_API);
+app.use("/backend/galagps", galaGPS_API);
 
 
 

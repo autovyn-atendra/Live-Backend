@@ -1,11 +1,14 @@
 const { dbname } = require("../utils/dbconfig");
 
+
+
+const dealerSchedularCompCode = process.env.DEALER_SCHEDULAR_COMPCODE 
 // API 1: Sabhi distinct Sch_Type fetch karne ke liye
 const getScheduleTypes = async (req, res) => {
     try {
         const sequelize1 = await dbname(
-            { query: "", headers: { compcode: "DBCON", name: "schedualer" } },
-            "DBCON"
+            { query: "", headers: { compcode: dealerSchedularCompCode, name: "schedualer" } },
+            dealerSchedularCompCode
         );
 
         if (!sequelize1) {
@@ -54,8 +57,8 @@ const getDealersByScheduleType = async (req, res) => {
         }
 
         const sequelize1 = await dbname(
-            { query: "", headers: { compcode: "DBCON", name: "schedualer" } },
-            "DBCON"
+            { query: "", headers: { compcode: dealerSchedularCompCode, name: "schedualer" } },
+            dealerSchedularCompCode
         );
 
         if (!sequelize1) {
@@ -99,8 +102,8 @@ const getDealersByScheduleType = async (req, res) => {
 const getDlrSchDetails = async (req, res) => {
     try {
         const sequelize1 = await dbname(
-            { query: "", headers: { compcode: "DBCON", name: "schedualer" } },
-            "DBCON"
+            { query: "", headers: { compcode: dealerSchedularCompCode, name: "schedualer" } },
+            dealerSchedularCompCode
         );
 
         if (!sequelize1) {
@@ -130,7 +133,7 @@ const getDlrSchDetails = async (req, res) => {
 // API 4: DLR_SCH_CONFIG table me Schedule Save / Edit karne ke liye
 const saveScheduleConfig = async (req, res) => {
     try {
-        const sequelize = await dbname(req, req.headers.compcode);
+        const sequelize = await dbname(req, dealerSchedularCompCode);
 
         if (!sequelize) {
             return res.status(500).json({
@@ -261,7 +264,7 @@ const saveScheduleConfig = async (req, res) => {
 // API 5: DLR_SCH_CONFIG se saved schedules fetch karne ke liye (Active < 3 aur Inactive = 33)
 const getScheduleConfigs = async (req, res) => {
     try {
-        const sequelize = await dbname(req, req.headers.compcode);
+        const sequelize = await dbname(req, dealerSchedularCompCode);
 
         if (!sequelize) {
             return res.status(500).json({
@@ -305,7 +308,7 @@ const getScheduleConfigs = async (req, res) => {
 // API 6: Active / Inactive Status Toggle (Export_Type 33 = Inactive, Export_Type 1 = Active)
 const toggleScheduleStatus = async (req, res) => {
     try {
-        const sequelize = await dbname(req, req.headers.compcode);
+        const sequelize = await dbname(req, dealerSchedularCompCode);
 
         if (!sequelize) {
             return res.status(500).json({
@@ -352,7 +355,7 @@ const toggleScheduleStatus = async (req, res) => {
 // API: DLR_SCH_CONFIG Delete karne ke liye (Export_Type = 33)
 const deleteScheduleConfig = async (req, res) => {
     try {
-        const sequelize = await dbname(req, req.headers.compcode);
+        const sequelize = await dbname(req, dealerSchedularCompCode);
 
         if (!sequelize) {
             return res.status(500).json({
@@ -395,7 +398,7 @@ const deleteScheduleConfig = async (req, res) => {
 // Comma separated Dlr_Id ko split karke har dealer ki alag alag entry create karta hai
 const saveDlrSch = async (req, res) => {
     try {
-        const sequelize = await dbname(req, req.headers.compcode);
+        const sequelize = await dbname(req, dealerSchedularCompCode);
 
 
         if (!sequelize) {
@@ -544,7 +547,7 @@ const saveDlrSch = async (req, res) => {
 // API 8: DLR_SCH se saved dealer schedules fetch karne ke liye (Active < 3 aur Inactive = 33)
 const getDlrSchList = async (req, res) => {
     try {
-        const sequelize = await dbname(req, req.headers.compcode);
+        const sequelize = await dbname(req, dealerSchedularCompCode);
 
 
         if (!sequelize) {
@@ -589,7 +592,7 @@ const getDlrSchList = async (req, res) => {
 // API 9: DLR_SCH Active / Inactive Status Toggle (Export_Type 33 = Inactive, Export_Type 1 = Active)
 const toggleDlrSchStatus = async (req, res) => {
     try {
-        const sequelize = await dbname(req, req.headers.compcode);
+        const sequelize = await dbname(req, dealerSchedularCompCode);
 
 
         if (!sequelize) {
