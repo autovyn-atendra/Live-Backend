@@ -31,6 +31,8 @@ const AttendancePolicyAPI = require("./api/AttendancePolicyAPI");
 const CEO_HRMS_DashboardAPI = require("./api/CEO_HRMS_DashboardAPI");
 const dealerAPI = require("./api/dealerAPI");
 const galaGPS_API = require("./api/GalaGPS_API");
+const coAPI = require("./api/Co_LeaveAPI")
+const SalaryLock = require('./api/salary_loc_API')
 
 const errorLogger = require("./errorLogger");
 
@@ -151,6 +153,8 @@ app.use("/dashboards", CEO_HRMS_DashboardAPI);
 app.use("/dealer", dealerAPI);
 app.use("/galagps", galaGPS_API);
 app.use("/backend/galagps", galaGPS_API);
+app.use('/mobile',coAPI)
+app.use('/SalaryLock', SalaryLock)
 
 
 

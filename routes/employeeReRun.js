@@ -175,7 +175,10 @@ FROM EMPLOYEEMASTER em
 LEFT JOIN emp_atnrun ea
 ON ea.Emp_Code COLLATE database_default = em.EMPCODE COLLATE database_default
 AND ea.Rerun = :month
-WHERE em.LOCATION = :location
+
+WHERE 
+em.EMPCODE = 'MA0006' AND
+em.LOCATION = :location
 AND (
     ea.Rerun = :month 
     OR ISNULL(em.ISRW, 0) = 0
