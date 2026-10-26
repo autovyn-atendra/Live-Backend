@@ -24,7 +24,8 @@ const authenticateUser = (req, res, next) => {
     req.path.includes("renderGet") ||
     req.path.includes("/lead") ||
     req.path.includes("/test-plan-reminder") ||
-    req.path.includes("/galagps") 
+    req.path.includes("/galagps") ||
+    req.path.includes("/rpa")
   ) {
     return next();
   }

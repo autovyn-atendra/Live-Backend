@@ -32,7 +32,8 @@ const CEO_HRMS_DashboardAPI = require("./api/CEO_HRMS_DashboardAPI");
 const dealerAPI = require("./api/dealerAPI");
 const galaGPS_API = require("./api/GalaGPS_API");
 const coAPI = require("./api/Co_LeaveAPI")
-const SalaryLock = require('./api/salary_loc_API')
+const SalaryLock = require('./api/BranchProcessConAPI')
+const rpaRouter = require("./api/rpa");
 
 const errorLogger = require("./errorLogger");
 
@@ -154,7 +155,13 @@ app.use("/dealer", dealerAPI);
 app.use("/galagps", galaGPS_API);
 app.use("/backend/galagps", galaGPS_API);
 app.use('/mobile',coAPI)
-app.use('/SalaryLock', SalaryLock)
+app.use('/SalaryLock', SalaryLock )
+app.use('/ars', SalaryLock)
+app.use('/admin',SalaryLock)
+app.use('/hrmsreport',SalaryLock)
+app.use("/api/rpa", rpaRouter);
+app.use("/rpa", rpaRouter);
+app.use("/backend/rpa", rpaRouter);
 
 
 

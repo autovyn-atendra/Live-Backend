@@ -5,7 +5,9 @@
   "main": "index.js",
   "scripts": {
     "dev": "nodemon index.js",
-    "start": "node index.js"
+    "start": "node index.js",
+    "rpa:worker": "node routes/rpa/rpa.worker.js",
+    "rpa:attendance": "node routes/rpa/attendance.worker.js"
   },
   "keywords": [],
   "author": "",
@@ -13,6 +15,7 @@
   "dependencies": {
     "@fortawesome/fontawesome-svg-core": "^6.7.2",
     "@joi/date": "^2.1.0",
+    "@microsoft/microsoft-graph-client": "^3.0.7",
     "@qdrant/js-client-rest": "^1.19.0",
     "@vitalets/google-translate-api": "^9.2.0",
     "archiver": "^7.0.1",
@@ -50,6 +53,7 @@
     "pdf-lib": "^1.17.1",
     "pdfkit": "^0.15.0",
     "pdfmake": "^0.2.14",
+    "playwright": "^1.64.1",
     "puppeteer": "^24.38.0",
     "qrcode": "^1.5.3",
     "redis": "^4.7.0",

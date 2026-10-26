@@ -49,11 +49,14 @@ autovyn-72508-07afc0358dec.json
 # Secrets
 .env
 .env.*
+!.env.example
+!.env.rpa.example
 config/*firebase-adminsdk*.json
 *.pfx
 
 # Dependencies
 node_modules/
 
-# Temporary files
+# Temporary files & RPA downloads
 temp/
+/downloads/

@@ -160,6 +160,46 @@ const saveScheduleConfig = async (req, res) => {
         }
 
         const utd = req.body?.UTD || req.body?.utd;
+
+        // Duplicate Check: Same Sch_Name OR same Sch_Type in active records (ISNULL(Export_Type, 0) < 3)
+        let dupCheckQuery = `
+            SELECT TOP 1 UTD, Sch_Name, Sch_Type
+            FROM DLR_SCH_CONFIG
+            WHERE (
+                LOWER(LTRIM(RTRIM(Sch_Name))) = LOWER(:schName)
+                OR LOWER(LTRIM(RTRIM(Sch_Type))) = LOWER(:schType)
+            )
+            AND ISNULL(Export_Type, 0) < 3
+        `;
+        const dupReplacements = { schName, schType };
+        if (utd) {
+            dupCheckQuery += ` AND UTD <> :utd`;
+            dupReplacements.utd = utd;
+        }
+
+        const [existingDuplicates] = await sequelize.query(dupCheckQuery, {
+            replacements: dupReplacements
+        });
+
+        if (existingDuplicates && existingDuplicates.length > 0) {
+            const dup = existingDuplicates[0];
+            const isSameName = (dup.Sch_Name || "").trim().toLowerCase() === schName.toLowerCase();
+            const isSameType = (dup.Sch_Type || "").trim().toLowerCase() === schType.toLowerCase();
+
+            let message = "Schedule configuration already exists";
+            if (isSameName && isSameType) {
+                message = `A schedule with Name "${schName}" and Type "${schType}" already exists.`;
+            } else if (isSameType) {
+                message = `A schedule with Schedular Type "${schType}" already exists.`;
+            } else if (isSameName) {
+                message = `A schedule with Schedular Name "${schName}" already exists.`;
+            }
+
+            return res.status(400).json({
+                success: false,
+                message
+            });
+        }
         const description = (req.body?.Description || req.body?.description || "").trim() || null;
         const timingMode = (req.body?.Timing_Mode || req.body?.timingMode || "fixed").trim();
 
@@ -419,19 +459,16 @@ const saveDlrSch = async (req, res) => {
             });
         }
 
-        if (forwMnth === undefined || forwMnth === null || forwMnth === "") {
-            return res.status(400).json({
-                success: false,
-                message: "Forw_Mnth (Forward Month) is required"
-            });
-        }
-
-        forwMnth = parseInt(forwMnth, 10);
-        if (isNaN(forwMnth) || forwMnth < 0) {
-            return res.status(400).json({
-                success: false,
-                message: "Forw_Mnth must be a valid non-negative number"
-            });
+        if (forwMnth !== undefined && forwMnth !== null && forwMnth !== "") {
+            forwMnth = parseInt(forwMnth, 10);
+            if (isNaN(forwMnth) || forwMnth < 0) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Forw_Mnth must be a valid non-negative number"
+                });
+            }
+        } else {
+            forwMnth = null;
         }
 
         // Comma-separated Dealer Codes ko split karein
