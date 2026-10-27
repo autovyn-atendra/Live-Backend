@@ -14,6 +14,18 @@ function formatDate(date) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+function safeInt(val, defaultVal = null) {
+  if (val === null || val === undefined || String(val).trim() === "") return defaultVal;
+  const n = parseInt(String(val).trim(), 10);
+  return Number.isNaN(n) ? defaultVal : n;
+}
+
+function safeFloat(val, defaultVal = null) {
+  if (val === null || val === undefined || String(val).trim() === "") return defaultVal;
+  const n = parseFloat(String(val).replace(/%/g, "").trim());
+  return Number.isNaN(n) ? defaultVal : n;
+}
+
 const monthMap = {
   jan: 1, "jan.": 1, january: 1,
   feb: 2, "feb.": 2, february: 2,
@@ -882,27 +894,26 @@ exports.excelimportFinal = async function (req, res) {
         const colSet = new Set(rowCols.map(c => c.COLUMN_NAME.toUpperCase()));
 
         for (const rawRow of data) {
-          const insertCols = [
+          const potentialCols = [
             "EMPCODE", "EmpName", "GENDER", "EMPTYPE", "CHANNEL", "CLUSTER",
             "LOCATION", "SECTION", "Department", "EMPLOYEEDESIGNATION", "Punch_code",
             "MSPIN", "MOBILE_NO", "DOB", "DATE_OF_JONING", "AADHAR_CARD", "PANNO",
             "PERMANENTADDRESS1", "RELEGION", "pfper", "PF_Y_N", "pfnumber", "ESI_Y_N",
             "LWF_Y_N", "Professional_Tax_Y_N", "PAYMENTMODE", "BANK_NAME", "BANKACCOUNTNO",
-            "ifsc_code", "WEEKLYOFF", "EMP_SHIFT"
+            "ifsc_code", "WEEKLYOFF", "EMP_SHIFT",
+            "PCITY", "PDIST", "CCITY", "CDIST", "GRADE", "MARITALSTATUS", "Punch_Type", "Official_number"
           ];
-          const optCols = ["PCITY", "PDIST", "CCITY", "CDIST", "GRADE", "MARITALSTATUS", "Punch_Type", "Official_number"];
-          optCols.forEach(oc => {
-            if (colSet.has(oc.toUpperCase())) insertCols.push(oc);
-          });
-          insertCols.push("Created_By", "Created_At");
+          const insertCols = potentialCols.filter(c => colSet.has(c.toUpperCase()));
+          if (colSet.has("CREATED_BY")) insertCols.push("Created_By");
+          if (colSet.has("CREATED_AT")) insertCols.push("Created_At");
 
           const replacements = {
             EMPCODE: rawRow.EMPCODE || null,
             EmpName: rawRow.EMPFIRSTNAME || rawRow.EmpName || null,
             GENDER: rawRow.GENDER || null,
-            EMPTYPE: isNaN(rawRow.EmpType || rawRow.EMPTYPE) ? null : Number(rawRow.EmpType || rawRow.EMPTYPE),
-            CHANNEL: isNaN(rawRow.CHANNEL) ? 1 : Number(rawRow.CHANNEL) || 1,
-            CLUSTER: isNaN(rawRow.CLUSTER) ? 1 : Number(rawRow.CLUSTER) || 1,
+            EMPTYPE: safeInt(rawRow.EmpType || rawRow.EMPTYPE),
+            CHANNEL: safeInt(rawRow.CHANNEL, 1),
+            CLUSTER: safeInt(rawRow.CLUSTER, 1),
             LOCATION: rawRow.LOCATION ? String(rawRow.LOCATION).slice(0, 30) : null,
             SECTION: rawRow.SECTION ? String(rawRow.SECTION).slice(0, 25) : null,
             Department: rawRow.DIVISION ? String(rawRow.DIVISION).slice(0, 30) : (rawRow.Department ? String(rawRow.Department).slice(0, 30) : null),
@@ -916,13 +927,13 @@ exports.excelimportFinal = async function (req, res) {
             AADHAR_CARD: rawRow.UID_NO ? String(rawRow.UID_NO).slice(0, 30) : null,
             PANNO: rawRow.PANNO ? String(rawRow.PANNO).slice(0, 25) : null,
             PERMANENTADDRESS1: rawRow.PERMANENTADDRESS1 ? String(rawRow.PERMANENTADDRESS1).slice(0, 250) : null,
-            RELEGION: isNaN(rawRow.RELCODE) ? null : Number(rawRow.RELCODE),
-            pfper: isNaN(rawRow.pfper) ? null : parseFloat(rawRow.pfper),
-            PF_Y_N: isNaN(rawRow.PFNO) ? null : Number(rawRow.PFNO),
+            RELEGION: safeInt(rawRow.RELCODE),
+            pfper: safeFloat(rawRow.pfper),
+            PF_Y_N: safeInt(rawRow.PFNO),
             pfnumber: rawRow.pfnumber ? String(rawRow.pfnumber).slice(0, 30) : null,
-            ESI_Y_N: isNaN(rawRow.ESINO) ? null : Number(rawRow.ESINO),
-            LWF_Y_N: isNaN(rawRow.LWFNO) ? null : Number(rawRow.LWFNO),
-            Professional_Tax_Y_N: isNaN(rawRow.pro_tax) ? null : Number(rawRow.pro_tax),
+            ESI_Y_N: safeInt(rawRow.ESINO),
+            LWF_Y_N: safeInt(rawRow.LWFNO),
+            Professional_Tax_Y_N: safeInt(rawRow.pro_tax),
             PAYMENTMODE: rawRow.PAYMENTMODE ? String(rawRow.PAYMENTMODE).slice(0, 15) : null,
             BANK_NAME: rawRow.BANKNAME ? String(rawRow.BANKNAME).slice(0, 100) : (rawRow.BANK_NAME ? String(rawRow.BANK_NAME).slice(0, 100) : null),
             BANKACCOUNTNO: rawRow.BANKACCOUNTNO ? String(rawRow.BANKACCOUNTNO).slice(0, 100) : null,
@@ -939,13 +950,21 @@ exports.excelimportFinal = async function (req, res) {
             Created_By: changedByUser
           };
 
-          const colListSql = insertCols.map(c => `[${c}]`).join(", ");
-          const paramListSql = insertCols.map(c => c === "Created_At" ? "GETDATE()" : `:${c}`).join(", ");
+          for (const k of Object.keys(replacements)) {
+            if (typeof replacements[k] === "number" && Number.isNaN(replacements[k])) {
+              replacements[k] = null;
+            }
+          }
 
-          await sequelize.query(
-            `INSERT INTO [dbo].[EMPLOYEEMATER_ROW_DATA] (${colListSql}) VALUES (${paramListSql})`,
-            { replacements, transaction: t }
-          );
+          if (insertCols.length > 0) {
+            const colListSql = insertCols.map(c => `[${c}]`).join(", ");
+            const paramListSql = insertCols.map(c => c === "Created_At" ? "GETDATE()" : `:${c}`).join(", ");
+
+            await sequelize.query(
+              `INSERT INTO [dbo].[EMPLOYEEMATER_ROW_DATA] (${colListSql}) VALUES (${paramListSql})`,
+              { replacements }
+            );
+          }
         }
       }
     } catch (stagingErr) {
@@ -1072,6 +1091,22 @@ exports.excelimportFinal = async function (req, res) {
       "LWFNO", "pro_tax", "PAYMENTMODE", "BANKNAME", "BANKACCOUNTNO",
       "ifsc_code", "WEEKLYOFF", "EMP_SHIFT"
     ];
+
+    // Pre-check EmployeeMasterHistory table and column metadata
+    let historyTableCols = null;
+    try {
+      const [histColsData] = await sequelize.query(
+        `SELECT COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'EmployeeMasterHistory'`
+      );
+      if (histColsData && histColsData.length > 0) {
+        historyTableCols = new Map();
+        histColsData.forEach(c => {
+          historyTableCols.set(c.COLUMN_NAME.toUpperCase(), String(c.DATA_TYPE || '').toLowerCase());
+        });
+      }
+    } catch (e) {
+      historyTableCols = null;
+    }
 
     // Pre-load MISC_MST lookups
     const miscTypes = [68, 95, 81, 85, 627, 626, 90, 8, 2, 1, 657, 654, 672, 662];
@@ -1438,8 +1473,8 @@ exports.excelimportFinal = async function (req, res) {
         const resPf = await resolveOrAddMisc(654, row.pfper);
         if (resPf) {
           row.pfper_NAME = resPf.name;
-          const numPf = parseFloat(String(row.pfper).replace(/%/g, "").trim());
-          row.pfper = !isNaN(numPf) ? numPf : resPf.code;
+          const numPf = safeFloat(row.pfper);
+          row.pfper = numPf !== null ? numPf : resPf.code;
         }
       }
 
@@ -1476,7 +1511,11 @@ exports.excelimportFinal = async function (req, res) {
             updateFields[k] = null;
             continue;
           }
-          updateFields[k] = v;
+          if (typeof v === "number" && Number.isNaN(v)) {
+            updateFields[k] = null;
+          } else {
+            updateFields[k] = v;
+          }
         }
 
         if (Object.keys(updateFields).length === 0) {
@@ -1496,24 +1535,62 @@ exports.excelimportFinal = async function (req, res) {
         });
 
         // Insert Snapshot into EmployeeMasterHistory table (if exists)
-        try {
-          const historyReplacements = { changedBy: changedByUser, locCode: locCode || 1 };
-          HISTORY_FIELDS.forEach(col => {
-            historyReplacements[col] = oldSnapshot[col] !== undefined ? oldSnapshot[col] : null;
-          });
-          const historyCols = HISTORY_FIELDS.join(", ");
-          const historyParams = HISTORY_FIELDS.map(c => `:${c}`).join(", ");
+        if (historyTableCols && historyTableCols.size > 0) {
+          try {
+            const historyReplacements = {};
+            const validHistoryCols = [];
 
-          await sequelize.query(
-            `INSERT INTO EmployeeMasterHistory (${historyCols}, ChangedBy, LOC_CODE)
-             VALUES (${historyParams}, :changedBy, :locCode)`,
-            {
-              replacements: historyReplacements,
-              transaction: t,
+            HISTORY_FIELDS.forEach(col => {
+              const colUpper = col.toUpperCase();
+              if (!historyTableCols.has(colUpper)) return;
+
+              const dType = historyTableCols.get(colUpper);
+              let val = oldSnapshot[col] !== undefined ? oldSnapshot[col] : null;
+
+              if (val !== null && val !== undefined) {
+                if (["int", "smallint", "tinyint", "bigint"].includes(dType)) {
+                  val = safeInt(val);
+                } else if (["decimal", "numeric", "float", "real"].includes(dType)) {
+                  val = safeFloat(val);
+                } else if (["date", "datetime", "smalldatetime"].includes(dType)) {
+                  if (val === "1900-01-01" || val === "01/01/1900" || String(val).includes("1900")) {
+                    val = null;
+                  }
+                } else if (typeof val === "string") {
+                  val = val.trim();
+                }
+              }
+
+              if (typeof val === "number" && Number.isNaN(val)) {
+                val = null;
+              }
+
+              historyReplacements[col] = val;
+              validHistoryCols.push(col);
+            });
+
+            if (historyTableCols.has("CHANGEDBY")) {
+              validHistoryCols.push("ChangedBy");
+              historyReplacements["ChangedBy"] = changedByUser;
             }
-          );
-        } catch (histErr) {
-          console.warn("EmployeeMasterHistory snapshot warning:", histErr.message);
+            if (historyTableCols.has("LOC_CODE")) {
+              validHistoryCols.push("LOC_CODE");
+              historyReplacements["LOC_CODE"] = safeInt(locCode, 1);
+            }
+
+            if (validHistoryCols.length > 0) {
+              const historyColsSql = validHistoryCols.map(c => `[${c}]`).join(", ");
+              const historyParamsSql = validHistoryCols.map(c => `:${c}`).join(", ");
+
+              await sequelize.query(
+                `INSERT INTO EmployeeMasterHistory (${historyColsSql})
+                 VALUES (${historyParamsSql})`,
+                { replacements: historyReplacements }
+              );
+            }
+          } catch (histErr) {
+            console.warn("EmployeeMasterHistory snapshot warning:", histErr.message);
+          }
         }
 
         UpdatedData.push({
@@ -1592,13 +1669,19 @@ exports.excelimportFinal = async function (req, res) {
           }
         });
 
+        Object.keys(insertRow).forEach(k => {
+          if (typeof insertRow[k] === "number" && Number.isNaN(insertRow[k])) {
+            insertRow[k] = null;
+          }
+        });
+
         CorrectData.push({
           ...insertRow,
           DOB: (insertRow._was1900_DOB || insertRow.DOB === "1900-01-01" || insertRow.DOB === "01/01/1900") ? null : (insertRow.DOB || null),
           CURRENTJOINDATE: (insertRow._was1900_CURRENTJOINDATE || insertRow.CURRENTJOINDATE === "1900-01-01" || insertRow.CURRENTJOINDATE === "01/01/1900") ? null : (insertRow.CURRENTJOINDATE || null),
           SRNO: abcd++,
-          CHANNEL: row.CHANNEL ? row.CHANNEL : 1,
-          CLUSTER: row.CLUSTER ? row.CLUSTER : 1,
+          CHANNEL: safeInt(row.CHANNEL, 1),
+          CLUSTER: safeInt(row.CLUSTER, 1),
           Export_Type: 1,
           CREATED_ON: formatDate(new Date()),
           CREATED_BY: changedByUser,
@@ -1671,7 +1754,7 @@ exports.excelimportFinal = async function (req, res) {
     });
 
   } catch (error) {
-    if (t) {
+    if (t && !t.finished) {
       try {
         await t.rollback();
       } catch (rbErr) {
