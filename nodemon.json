@@ -1,3 +1,13 @@
 {
-  "ignore": ["config/config.json", "backup_config/*", "logs/*", "utils/errorLogs/*"]
+  "ignore": [
+    "config/config.json",
+    "backup_config/*",
+    "logs/*",
+    "utils/errorLogs/*",
+    "whatsapp_session/*",
+    "whatsapp_session/**/*",
+    "whatsapp_sessions/*",
+    "whatsapp_sessions/**/*",
+    "downloads/*"
+  ]
 }

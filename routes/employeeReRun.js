@@ -1672,13 +1672,23 @@ async function GenerateAttendanceStatus(options = {}) {
                                         // Day Shift: IN = Earliest (sabse chhota) of all punches, OUT = Latest (sabse bada) of all punches
 
                                         const isApproved = Boolean(
+                                            atnShift &&
+                                            atnShift.MAN_APPR !== 'N' && atnShift.MAN_APPR !== 'n' &&
+                                            (atnShift.MAN_APPR === 'Y' || atnShift.MAN_APPR === 'y' || atnShift.MAN_APPR === '1' || atnShift.MAN_APPR === 1) &&
+                                            atnShift.MAN_REJ !== 'Y' && atnShift.MAN_REJ !== 'y' && atnShift.MAN_REJ !== '1' && atnShift.MAN_REJ !== 1 &&
+                                            atnShift.Appr_1_Stat !== 2
+                                        );
+
+                                        const isPunchRejected = Boolean(
                                             atnShift && (
-                                                (atnShift.MAN_APPR === 'Y' || atnShift.MAN_APPR === 'y' || atnShift.MAN_APPR === '1' || atnShift.MAN_APPR === 1 || atnShift.Appr_1_Stat === 1) &&
-                                                atnShift.MAN_REJ !== 'Y' && atnShift.MAN_REJ !== 'y' && atnShift.MAN_REJ !== '1' && atnShift.MAN_REJ !== 1
+                                                atnShift.MAN_REJ === 'Y' || atnShift.MAN_REJ === 'y' ||
+                                                atnShift.MAN_REJ === '1' || atnShift.MAN_REJ === 1 ||
+                                                atnShift.Appr_1_Stat === 2
                                             )
                                         );
 
-                                        const isCoRecord = Boolean(
+                                        // 1. Check if record indicates a Compensatory Off (CO)
+                                        const isCoApplied = Boolean(
                                             (atnShift?.mispunch_abbr && String(atnShift.mispunch_abbr).trim().toUpperCase().includes('CO')) ||
                                             (atnShift?.current_status && String(atnShift.current_status).trim().toUpperCase().includes('CO')) ||
                                             (atnShift?.leavetype && String(atnShift.leavetype).trim().toUpperCase().includes('CO')) ||
@@ -1692,24 +1702,34 @@ async function GenerateAttendanceStatus(options = {}) {
                                             (atnShift?.CO_Value != null && Number(atnShift.CO_Value) > 0)
                                         );
 
+                                        // 2. Strict Check: CO status can ONLY be applied if MAN_APPR = 'Y' (if MAN_APPR = 'N', CO will NOT be granted)
+                                        const isCoApproved = Boolean(
+                                            isCoApplied &&
+                                            !isPunchRejected &&
+                                            atnShift?.MAN_APPR !== 'N' &&
+                                            atnShift?.MAN_APPR !== 'n' &&
+                                            (atnShift?.MAN_APPR === 'Y' || atnShift?.MAN_APPR === 'y' || atnShift?.MAN_APPR === '1' || atnShift?.MAN_APPR === 1)
+                                        );
+
+                                        // isCoRecord is strictly approved CO only
+                                        const isCoRecord = isCoApproved;
+
                                         const isLeaveApproved = Boolean(
-                                            atnShift && (
-                                                atnShift.misc_assessable_column != null ||
+                                            atnShift && !isPunchRejected && (
                                                 isCoRecord ||
-                                                Number(atnShift.Short_Lev) === 0.5 ||
-                                                (atnShift.leavevalue != null && Number(atnShift.leavevalue) > 0) ||
-                                                ['PL', 'EL', 'CL', 'ML', 'SL', 'CO'].includes(String(atnShift.current_status).trim().toUpperCase()) ||
-                                                ['FHCL', 'FHSL', 'SHSL', 'HEL', 'HCO', 'HSL', 'HPL', 'HHCL', 'HHSL'].includes(String(atnShift.mispunch_abbr).trim().toUpperCase())
-                                            ) && (isApproved || atnShift.MAN_APPR === 'Y' || Number(atnShift.leavevalue) > 0 || atnShift.Appr_1_Stat === 1 || isCoRecord)
+                                                (
+                                                    !isCoApplied && (
+                                                        atnShift.misc_assessable_column != null ||
+                                                        Number(atnShift.Short_Lev) === 0.5 ||
+                                                        (atnShift.leavevalue != null && Number(atnShift.leavevalue) > 0) ||
+                                                        ['PL', 'EL', 'CL', 'ML', 'SL'].includes(String(atnShift.current_status).trim().toUpperCase()) ||
+                                                        ['FHCL', 'FHSL', 'SHSL', 'HEL', 'HSL', 'HPL', 'HHCL', 'HHSL'].includes(String(atnShift.mispunch_abbr).trim().toUpperCase())
+                                                    ) && isApproved
+                                                )
+                                            )
                                         );
 
                                         const isMissPunchUnapproved = Boolean(atnShift?.mipunch_reason && !isApproved && !isLeaveApproved && !isCoRecord);
-                                        const isPunchRejected = Boolean(
-                                            atnShift && (
-                                                atnShift.MAN_REJ === 'Y' || atnShift.MAN_REJ === 'y' ||
-                                                atnShift.MAN_REJ === '1' || atnShift.MAN_REJ === 1
-                                            )
-                                        );
 
                                         // Target date calculation for night shift cross-midnight punches
                                         let nextDateStr = null;
@@ -1733,9 +1753,15 @@ async function GenerateAttendanceStatus(options = {}) {
                                         const appIn = parsePunchDate(atnShift?.App_in1, dateStr);
                                         let appOut = parsePunchDate(atnShift?.App_out1, outTargetDate);
 
-                                        // Miss punch (Valid if not rejected)
-                                        const mpIn = !isPunchRejected ? parsePunchDate(atnShift?.mp_in1, dateStr) : null;
-                                        let mpOut = !isPunchRejected ? parsePunchDate(atnShift?.mp_out1, outTargetDate) : null;
+                                        // Miss punch (Valid ONLY if approved: if MAN_APPR is 'N', unapproved miss punch is ignored)
+                                        const isMpApproved = Boolean(
+                                            !isPunchRejected &&
+                                            atnShift?.MAN_APPR !== 'N' &&
+                                            atnShift?.MAN_APPR !== 'n' &&
+                                            (atnShift?.MAN_APPR === 'Y' || atnShift?.MAN_APPR === 'y' || atnShift?.MAN_APPR === '1' || atnShift?.MAN_APPR === 1)
+                                        );
+                                        const mpIn = isMpApproved ? parsePunchDate(atnShift?.mp_in1, dateStr) : null;
+                                        let mpOut = isMpApproved ? parsePunchDate(atnShift?.mp_out1, outTargetDate) : null;
 
                                         // Manual punches
                                         const manIn = parsePunchDate(atnShift?.in1mannual, dateStr);
@@ -1974,7 +2000,7 @@ async function GenerateAttendanceStatus(options = {}) {
                                                 const abbr = String(atnShift.mispunch_abbr || '').trim().toUpperCase();
                                                 const reason = Number(atnShift.mipunch_reason) || 0;
                                                 let suffix = '';
-                                                if (isCoRecord || abbr.includes('CO') || [9, 104].includes(reason)) {
+                                                if (isCoRecord) {
                                                     suffix = 'CO';
                                                 } else if (abbr.includes('SL') || [6, 121, 122, 123].includes(reason) || atnShift.firsthalfleavecode === 'SL' || atnShift.secondhalfleavecode === 'SL') {
                                                     suffix = 'SL';
@@ -2033,9 +2059,9 @@ async function GenerateAttendanceStatus(options = {}) {
                                             } else {
                                                 // Full Day Leave evaluation
                                                 const rawLeaveAbbr = isCoRecord ? 'CO' : (
-                                                    (atnShift.mispunch_abbr && atnShift.mispunch_abbr !== 'ACTIVE')
+                                                    (atnShift.mispunch_abbr && atnShift.mispunch_abbr !== 'ACTIVE' && !String(atnShift.mispunch_abbr).trim().toUpperCase().includes('CO'))
                                                         ? atnShift.mispunch_abbr
-                                                        : (atnShift.current_status || atnShift.leavecode || atnShift.leavetype || 'CL')
+                                                        : (atnShift.leavecode || atnShift.leavetype || (atnShift.current_status && !String(atnShift.current_status).trim().toUpperCase().includes('CO') ? atnShift.current_status : 'CL'))
                                                 );
                                                 finalStatus = String(rawLeaveAbbr).trim().toUpperCase();
 

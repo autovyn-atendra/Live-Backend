@@ -34,6 +34,7 @@ const galaGPS_API = require("./api/GalaGPS_API");
 const coAPI = require("./api/Co_LeaveAPI")
 const SalaryLock = require('./api/BranchProcessConAPI')
 const rpaRouter = require("./api/rpa");
+const PMS = require("./api/PMS")
 
 const errorLogger = require("./errorLogger");
 
@@ -162,6 +163,7 @@ app.use('/hrmsreport',SalaryLock)
 app.use("/api/rpa", rpaRouter);
 app.use("/rpa", rpaRouter);
 app.use("/backend/rpa", rpaRouter);
+app.use('/pms',PMS)
 
 
 

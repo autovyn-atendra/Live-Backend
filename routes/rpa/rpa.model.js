@@ -359,6 +359,190 @@ async function checkDbHealth(compCode = DEFAULT_COMP_CODE) {
     }
 }
 
+/**
+ * Ensure dbo.RPA_Dealer_Mailboxes table exists
+ */
+async function ensureDealerMailboxesTable(compCode = DEFAULT_COMP_CODE) {
+    const sequelize = await getSequelize(compCode);
+    const sql = `
+        IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'RPA_Dealer_Mailboxes' AND type = 'U')
+        BEGIN
+            CREATE TABLE dbo.RPA_Dealer_Mailboxes (
+                Connection_Id BIGINT IDENTITY(1,1) NOT NULL,
+                Comp_Code VARCHAR(20) NOT NULL DEFAULT 'devteam',
+                User_Id VARCHAR(100) NOT NULL DEFAULT 'admin',
+                Provider VARCHAR(20) NOT NULL,
+                Mailbox_Email NVARCHAR(255) NOT NULL,
+                Encrypted_Refresh_Token NVARCHAR(MAX) NOT NULL,
+                Token_Iv NVARCHAR(64) NOT NULL,
+                Token_Tag NVARCHAR(64) NOT NULL,
+                Scope NVARCHAR(500) NULL,
+                Status VARCHAR(30) NOT NULL DEFAULT 'CONNECTED',
+                Expires_At DATETIME2 NULL,
+                Last_Sync_At DATETIME2 NULL,
+                Created_At DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+                Updated_At DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+                CONSTRAINT PK_RPA_Dealer_Mailboxes PRIMARY KEY CLUSTERED (Connection_Id ASC),
+                CONSTRAINT UQ_RPA_Dealer_Mailboxes UNIQUE (Comp_Code, Provider, Mailbox_Email)
+            );
+            CREATE NONCLUSTERED INDEX IX_RPA_Mailboxes_Dealer ON dbo.RPA_Dealer_Mailboxes(Comp_Code, Status);
+            CREATE NONCLUSTERED INDEX IX_RPA_Mailboxes_Email ON dbo.RPA_Dealer_Mailboxes(Mailbox_Email);
+        END;
+    `;
+    await sequelize.query(sql);
+}
+
+/**
+ * Save or update dealer mailbox connection (upsert based on Comp_Code, Provider, Mailbox_Email)
+ */
+async function saveDealerMailbox(data, compCode = DEFAULT_COMP_CODE) {
+    await ensureDealerMailboxesTable(compCode);
+    const sequelize = await getSequelize(compCode);
+
+    const activeComp = compCode || DEFAULT_COMP_CODE;
+    const {
+        userId = "admin",
+        provider,
+        mailboxEmail,
+        encryptedRefreshToken,
+        tokenIv,
+        tokenTag,
+        scope = null,
+        status = "CONNECTED",
+        expiresAt = null,
+    } = data;
+
+    const sql = `
+        MERGE dbo.RPA_Dealer_Mailboxes AS target
+        USING (SELECT :compCode AS Comp_Code, :provider AS Provider, :mailboxEmail AS Mailbox_Email) AS source
+        ON (target.Comp_Code = source.Comp_Code AND target.Provider = source.Provider AND target.Mailbox_Email = source.Mailbox_Email)
+        WHEN MATCHED THEN
+            UPDATE SET 
+                User_Id = :userId,
+                Encrypted_Refresh_Token = :encryptedRefreshToken,
+                Token_Iv = :tokenIv,
+                Token_Tag = :tokenTag,
+                Scope = :scope,
+                Status = :status,
+                Expires_At = :expiresAt,
+                Last_Sync_At = SYSUTCDATETIME(),
+                Updated_At = SYSUTCDATETIME()
+        WHEN NOT MATCHED THEN
+            INSERT (Comp_Code, User_Id, Provider, Mailbox_Email, Encrypted_Refresh_Token, Token_Iv, Token_Tag, Scope, Status, Expires_At, Last_Sync_At, Created_At, Updated_At)
+            VALUES (:compCode, :userId, :provider, :mailboxEmail, :encryptedRefreshToken, :tokenIv, :tokenTag, :scope, :status, :expiresAt, SYSUTCDATETIME(), SYSUTCDATETIME(), SYSUTCDATETIME())
+        OUTPUT inserted.Connection_Id, inserted.Comp_Code, inserted.Provider, inserted.Mailbox_Email, inserted.Status;
+    `;
+
+    const [rows] = await sequelize.query(sql, {
+        replacements: {
+            compCode: activeComp,
+            userId,
+            provider,
+            mailboxEmail: mailboxEmail.toLowerCase().trim(),
+            encryptedRefreshToken,
+            tokenIv,
+            tokenTag,
+            scope,
+            status,
+            expiresAt,
+        },
+    });
+
+    return rows[0] || null;
+}
+
+/**
+ * List connected mailboxes for a dealer (refresh tokens omitted for security)
+ */
+async function getDealerMailboxes(compCode = DEFAULT_COMP_CODE, userId = null) {
+    await ensureDealerMailboxesTable(compCode);
+    const sequelize = await getSequelize(compCode);
+
+    let whereClause = "WHERE Comp_Code = :compCode";
+    const replacements = { compCode };
+
+    if (userId) {
+        whereClause += " AND User_Id = :userId";
+        replacements.userId = userId;
+    }
+
+    const sql = `
+        SELECT Connection_Id, Comp_Code, User_Id, Provider, Mailbox_Email, Scope, Status, Expires_At, Last_Sync_At, Created_At, Updated_At
+        FROM dbo.RPA_Dealer_Mailboxes
+        ${whereClause}
+        ORDER BY Updated_At DESC
+    `;
+
+    return sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
+}
+
+/**
+ * Get single mailbox record with credentials for authorized background execution
+ */
+async function getDealerMailboxById(connectionId, compCode = DEFAULT_COMP_CODE) {
+    await ensureDealerMailboxesTable(compCode);
+    const sequelize = await getSequelize(compCode);
+
+    const sql = `
+        SELECT *
+        FROM dbo.RPA_Dealer_Mailboxes
+        WHERE Connection_Id = :connectionId AND Comp_Code = :compCode
+    `;
+
+    const records = await sequelize.query(sql, {
+        replacements: { connectionId, compCode },
+        type: QueryTypes.SELECT,
+    });
+
+    return records[0] || null;
+}
+
+/**
+ * Find mailbox by provider and email address
+ */
+async function findDealerMailboxByEmail(provider, mailboxEmail, compCode = DEFAULT_COMP_CODE) {
+    await ensureDealerMailboxesTable(compCode);
+    const sequelize = await getSequelize(compCode);
+
+    const sql = `
+        SELECT *
+        FROM dbo.RPA_Dealer_Mailboxes
+        WHERE Comp_Code = :compCode AND Provider = :provider AND Mailbox_Email = :mailboxEmail
+    `;
+
+    const records = await sequelize.query(sql, {
+        replacements: { compCode, provider: provider.toUpperCase(), mailboxEmail: mailboxEmail.toLowerCase().trim() },
+        type: QueryTypes.SELECT,
+    });
+
+    return records[0] || null;
+}
+
+/**
+ * Update connection status (e.g. EXPIRED, REVOKED, CONNECTED)
+ */
+async function updateDealerMailboxStatus(connectionId, status, compCode = DEFAULT_COMP_CODE) {
+    const sequelize = await getSequelize(compCode);
+    const sql = `
+        UPDATE dbo.RPA_Dealer_Mailboxes
+        SET Status = :status, Updated_At = SYSUTCDATETIME()
+        WHERE Connection_Id = :connectionId AND Comp_Code = :compCode
+    `;
+    await sequelize.query(sql, { replacements: { connectionId, status, compCode } });
+}
+
+/**
+ * Delete a dealer mailbox connection
+ */
+async function deleteDealerMailbox(connectionId, compCode = DEFAULT_COMP_CODE) {
+    const sequelize = await getSequelize(compCode);
+    const sql = `
+        DELETE FROM dbo.RPA_Dealer_Mailboxes
+        WHERE Connection_Id = :connectionId AND Comp_Code = :compCode
+    `;
+    await sequelize.query(sql, { replacements: { connectionId, compCode } });
+}
+
 module.exports = {
     DEFAULT_COMP_CODE,
     getSequelize,
@@ -373,4 +557,12 @@ module.exports = {
     logJobEvent,
     getJobLogs,
     checkDbHealth,
+    ensureDealerMailboxesTable,
+    saveDealerMailbox,
+    getDealerMailboxes,
+    getDealerMailboxById,
+    findDealerMailboxByEmail,
+    updateDealerMailboxStatus,
+    deleteDealerMailbox,
 };
+

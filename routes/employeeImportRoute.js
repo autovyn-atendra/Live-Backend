@@ -1154,6 +1154,13 @@ exports.excelimportFinal = async function (req, res) {
       if (miscMap[miscType] && miscMap[miscType][upper] !== undefined) {
         return { code: miscMap[miscType][upper], name: originalTyped };
       }
+      // Only allow auto-creation in MISC_MST for specified types:
+      // 68 (Department), 95 (Designation), 81 (Section), 672 (Grade), 662 (Punch Type),
+      // 1 (City), 2 (District), 90 (Shift), 657 (Marital Status), 654 (PF %)
+      const allowedMiscInsertTypes = new Set([68, 95, 81, 672, 662, 1, 2, 90, 657, 654]);
+      if (!allowedMiscInsertTypes.has(Number(miscType))) {
+        return;
+      }
 
       const newCode = (maxMiscCode[miscType] || 0) + 1;
       maxMiscCode[miscType] = newCode;

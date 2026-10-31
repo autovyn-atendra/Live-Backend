@@ -282,6 +282,756 @@ async function downloadAttendanceFile(req, res) {
         res.status(500).send("Failed to serve downloaded file.");
     }
 }
+const whatsappService = require("./whatsapp.service");
+
+/**
+ * GET /api/rpa/whatsapp/status
+ * Get the current WhatsApp connection status for a user
+ */
+async function getWhatsAppStatus(req, res) {
+    try {
+        const userId = req.query.userId || req.headers.name || req.headers.empcode || "admin";
+        const status = await whatsappService.getStatus(userId);
+        res.json({ success: true, ...status });
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] WhatsApp status error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * GET /api/rpa/whatsapp/qr
+ * SSE Stream to deliver real-time WhatsApp QR code and connection state
+ */
+async function streamWhatsAppQr(req, res) {
+    try {
+        const userId = req.query.userId || req.headers.name || req.headers.empcode || "admin";
+
+        res.setHeader("Content-Type", "text/event-stream");
+        res.setHeader("Cache-Control", "no-cache");
+        res.setHeader("Connection", "keep-alive");
+        res.setHeader("Access-Control-Allow-Origin", "*");
+        res.flushHeaders?.();
+
+        const sendEvent = (data) => {
+            if (!res.writableEnded) {
+                res.write(`data: ${JSON.stringify(data)}\n\n`);
+            }
+        };
+
+        sendEvent({ status: "initializing", message: "Preparing WhatsApp session..." });
+
+        const isHeadless = req.query.headless === "true";
+        await whatsappService.connectUserWhatsApp(userId, sendEvent, { headless: isHeadless });
+
+        req.on("close", () => {
+            console.log(`[RPA-CONTROLLER] Client disconnected from WhatsApp QR stream for user: ${userId}`);
+        });
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Stream WhatsApp QR error:", err);
+        if (!res.headersSent) {
+            res.status(500).json({ success: false, error: err.message });
+        }
+    }
+}
+
+/**
+ * POST /api/rpa/whatsapp/read-otp
+ * Intercept the latest incoming OTP from user's connected WhatsApp
+ */
+async function readWhatsAppOtp(req, res) {
+    try {
+        const userId = req.body?.userId || req.query.userId || req.headers.name || req.headers.empcode || "admin";
+        const timeoutMs = parseInt(req.body?.timeoutMs || req.query.timeoutMs, 10) || 30000;
+
+        const result = await whatsappService.readUserOtp(userId, timeoutMs);
+        res.json(result);
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Read WhatsApp OTP error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * POST /api/rpa/whatsapp/disconnect
+ * Disconnect and clear user's WhatsApp session
+ */
+async function disconnectWhatsApp(req, res) {
+    try {
+        const userId = req.body?.userId || req.query.userId || req.headers.name || req.headers.empcode || "admin";
+        const result = await whatsappService.disconnectUserWhatsApp(userId);
+        res.json(result);
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Disconnect WhatsApp error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * GET /api/rpa/whatsapp/live-stream
+ * Stream live video screencast of WhatsApp + Portal Automation in real-time
+ */
+async function streamWhatsAppAutomation(req, res) {
+    try {
+        const options = {
+            userId: req.query.userId || req.headers.name || req.headers.empcode || "admin",
+            targetUrl: req.query.targetUrl || "http://localhost:3000/autovyn/Billing_Monitor",
+            compCode: req.query.compCode || "devteam",
+            username: req.query.username || "admin",
+            password: req.query.password || "11111",
+        };
+        await whatsappService.streamPortalAutomation(res, options);
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Stream WhatsApp automation error:", err);
+        if (!res.headersSent) {
+            res.status(500).json({ success: false, error: err.message });
+        }
+    }
+}
+
+const outlookService = require("./outlook.service");
+
+/**
+ * GET /api/rpa/outlook/status
+ * Get the current Outlook / Office 365 session and Graph API status
+ */
+async function getOutlookStatus(req, res) {
+    try {
+        const userId = req.query.userId || req.headers.name || req.headers.empcode || "admin";
+        const status = await outlookService.getOutlookStatus(userId);
+        res.json(status);
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Outlook status error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * POST /api/rpa/outlook/read-otp
+ * Query Outlook for the latest OTP (via Graph API or web session)
+ */
+async function readOutlookOtp(req, res) {
+    try {
+        const email = req.body?.email || req.query.email || process.env.MS_ORGANIZER_EMAIL || "info@autovyn.com";
+        const result = await outlookService.fetchOtpViaGraphApi(email);
+        if (result && result.otp) {
+            return res.json({ success: true, ...result });
+        }
+        res.status(404).json({ success: false, message: "No recent OTP found in Outlook." });
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Read Outlook OTP error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * POST /api/rpa/outlook/disconnect
+ * Clear persistent Outlook session for a user
+ */
+async function disconnectOutlook(req, res) {
+    try {
+        const userId = req.body?.userId || req.query.userId || req.headers.name || req.headers.empcode || "admin";
+        const result = await outlookService.disconnectUserOutlook(userId);
+        res.json(result);
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Disconnect Outlook error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * GET /api/rpa/outlook/live-stream
+ * 1-Click Trigger: Stream live screencast of Target Portal + Outlook OTP login
+ */
+async function streamOutlookAutomation(req, res) {
+    try {
+        const options = {
+            userId: req.query.userId || req.headers.name || req.headers.empcode || "admin",
+            targetUrl: req.query.targetUrl || "https://www.teachoo.com/login-email/1/",
+            email: req.query.email || process.env.MS_ORGANIZER_EMAIL || "info@autovyn.com",
+            outlookUrl: req.query.outlookUrl || "https://outlook.office.com/mail/",
+        };
+        await outlookService.streamPortalAutomation(res, options);
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Stream Outlook automation error:", err);
+        if (!res.headersSent) {
+            res.status(500).json({ success: false, error: err.message });
+        }
+    }
+}
+
+const emailOAuthService = require("./email-oauth.service");
+const emailProviderFactory = require("./email-provider.factory");
+const rpaModel = require("./rpa.model");
+
+/**
+ * GET /api/rpa/email/oauth/url
+ * Generate OAuth authorization URL for dealer self-service (Google or Microsoft)
+ */
+async function getEmailOAuthUrl(req, res) {
+    try {
+        const compCode = resolveCompCode(req);
+        const userId = req.query.userId || req.headers.name || req.headers.empcode || "admin";
+        const provider = req.query.provider || "GMAIL";
+        const redirectBaseUrl = `${req.protocol}://${req.get("host")}`;
+
+        const authUrl = emailOAuthService.getAuthorizationUrl(provider, {
+            compCode,
+            userId,
+            redirectBaseUrl,
+        });
+
+        res.json({ success: true, provider, authUrl });
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Get OAuth URL error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * GET /api/rpa/email/oauth/callback
+ * Handle OAuth redirect callback from Google or Microsoft
+ */
+async function handleEmailOAuthCallback(req, res) {
+    try {
+        const { code, state, error, error_description } = req.query;
+
+        if (error) {
+            return res.send(`
+                <html>
+                    <body style="font-family:sans-serif; text-align:center; padding:40px; background:#0F172A; color:#fff;">
+                        <h2 style="color:#EF4444;">Authorization Denied</h2>
+                        <p>${error_description || error}</p>
+                        <script>
+                            if (window.opener) {
+                                window.opener.postMessage({ type: 'RPA_EMAIL_AUTH_ERROR', error: '${error}' }, '*');
+                                setTimeout(() => window.close(), 3000);
+                            }
+                        </script>
+                    </body>
+                </html>
+            `);
+        }
+
+        const redirectBaseUrl = `${req.protocol}://${req.get("host")}`;
+        const result = await emailOAuthService.handleOAuthCallback({
+            code,
+            state,
+            redirectBaseUrl,
+        });
+
+        const titleHtml = result.warning
+            ? `<h2 style="color:#F59E0B; margin-top:0;">⚠️ Provider Notice</h2>`
+            : `<h2 style="color:#10B981; margin-top:0;">✅ Mailbox Connected!</h2>`;
+
+        const descHtml = result.warning
+            ? `<p style="color:#FCD34D; font-size:13px; line-height:1.5;">${result.warning}</p>`
+            : `<p style="color:#94A3B8; font-size:14px;"><strong>${result.provider}</strong> account <strong>${result.mailboxEmail}</strong> has been successfully linked to dealer <strong>${result.compCode}</strong>.</p>`;
+
+        res.send(`
+            <html>
+                <body style="font-family:sans-serif; text-align:center; padding:50px; background:#0F172A; color:#fff;">
+                    <div style="background:#1E293B; border:1px solid #334155; border-radius:16px; padding:30px; max-width:480px; margin:auto;">
+                        ${titleHtml}
+                        ${descHtml}
+                        <p style="font-size:12px; color:#64748B;">This window will close automatically...</p>
+                    </div>
+                    <script>
+                        if (window.opener) {
+                            window.opener.postMessage({
+                                type: 'RPA_EMAIL_AUTH_SUCCESS',
+                                provider: '${result.provider}',
+                                mailboxEmail: '${result.mailboxEmail}',
+                                compCode: '${result.compCode}',
+                                status: '${result.status}',
+                                warning: ${result.warning ? JSON.stringify(result.warning) : 'null'}
+                            }, '*');
+                            setTimeout(() => window.close(), ${result.warning ? 4000 : 1500});
+                        } else {
+                            setTimeout(() => { window.location.href = '/autovyn/rpa/outlook'; }, 2000);
+                        }
+                    </script>
+                </body>
+            </html>
+        `);
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] OAuth Callback error:", err);
+        res.status(500).send(`
+            <html>
+                <body style="font-family:sans-serif; text-align:center; padding:40px; background:#0F172A; color:#fff;">
+                    <h2 style="color:#EF4444;">OAuth Authentication Failed</h2>
+                    <p style="color:#94A3B8;">${err.message}</p>
+                </body>
+            </html>
+        `);
+    }
+}
+
+/**
+ * GET /api/rpa/email/connections
+ * List all connected mailboxes for the requesting dealer
+ */
+async function getDealerMailboxes(req, res) {
+    try {
+        const compCode = resolveCompCode(req);
+        const mailboxes = await rpaModel.getDealerMailboxes(compCode);
+        res.json({ success: true, compCode, data: mailboxes });
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Get dealer mailboxes error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * POST /api/rpa/email/test
+ * Test connectivity and token freshness for a connected mailbox
+ */
+async function testDealerMailbox(req, res) {
+    try {
+        const compCode = resolveCompCode(req);
+        const connectionId = req.body?.connectionId || req.query.connectionId;
+
+        if (!connectionId) {
+            return res.status(400).json({ success: false, message: "connectionId is required." });
+        }
+
+        const mailbox = await rpaModel.getDealerMailboxById(connectionId, compCode);
+        if (!mailbox) {
+            return res.status(404).json({ success: false, message: "Connected mailbox not found." });
+        }
+
+        const testResult = await emailProviderFactory.testMailbox(mailbox);
+        res.json({ success: true, data: testResult });
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Test mailbox error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * POST or GET /api/rpa/email/read-otp
+ * Read the latest OTP from a connected dealer mailbox (Gmail or Outlook) without running Playwright
+ */
+async function readDealerEmailOtp(req, res) {
+    try {
+        const compCode = resolveCompCode(req);
+        const connectionId = req.body?.connectionId || req.query.connectionId;
+        const email = req.body?.email || req.query.email;
+        const senderFilter = req.body?.sender || req.query.sender || "";
+        const subjectFilter = req.body?.subject || req.query.subject || "";
+        const sinceMinutes = parseInt(req.body?.sinceMinutes || req.query.sinceMinutes || "10", 10);
+        const sinceTimestamp = Date.now() - sinceMinutes * 60 * 1000;
+
+        let mailbox = null;
+        if (connectionId) {
+            mailbox = await rpaModel.getDealerMailboxById(connectionId, compCode);
+        } else if (email) {
+            mailbox = await rpaModel.findDealerMailboxByEmail(email, compCode);
+        } else {
+            const mailboxes = await rpaModel.getDealerMailboxes(compCode);
+            mailbox = mailboxes && mailboxes.length > 0 ? mailboxes[0] : null;
+        }
+
+        if (!mailbox) {
+            return res.status(404).json({
+                success: false,
+                message: "No connected dealer mailbox found.",
+            });
+        }
+
+        const otpResult = await emailProviderFactory.searchMailboxOtp(mailbox, {
+            sinceTimestamp,
+            senderFilter,
+            subjectFilter,
+            timeoutMs: 10000,
+        });
+
+        if (otpResult && otpResult.otp) {
+            return res.json({
+                success: true,
+                otp: otpResult.otp,
+                subject: otpResult.subject,
+                from: otpResult.from,
+                provider: otpResult.provider,
+                receivedAt: otpResult.receivedAt,
+                mailboxEmail: mailbox.Mailbox_Email,
+            });
+        }
+
+        return res.status(404).json({
+            success: false,
+            message: `No OTP email found in ${mailbox.Mailbox_Email} within the last ${sinceMinutes} minutes.`,
+            error: otpResult?.error,
+        });
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Read Dealer Email OTP error:", err);
+        return res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * POST /api/rpa/email/disconnect
+ * Disconnect and remove a dealer mailbox connection
+ */
+async function disconnectDealerMailbox(req, res) {
+    try {
+        const compCode = resolveCompCode(req);
+        const connectionId = req.body?.connectionId || req.query.connectionId;
+
+        if (!connectionId) {
+            return res.status(400).json({ success: false, message: "connectionId is required." });
+        }
+
+        await rpaModel.deleteDealerMailbox(connectionId, compCode);
+        res.json({ success: true, message: "Mailbox connection removed successfully." });
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Disconnect mailbox error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * GET /api/rpa/email/live-stream
+ * 1-Click Stream: Automates portal login via dealer's authorized Gmail or Outlook mailbox
+ */
+async function streamDealerEmailAutomation(req, res) {
+    try {
+        const compCode = resolveCompCode(req);
+        const userId = req.query.userId || req.headers.name || req.headers.empcode || "admin";
+        const connectionId = req.query.connectionId;
+        const targetUrl = req.query.targetUrl || "https://www.teachoo.com/login-email/1/";
+
+        // 1. Resolve mailbox record
+        let mailbox = null;
+        if (connectionId) {
+            mailbox = await rpaModel.getDealerMailboxById(connectionId, compCode);
+        } else {
+            const list = await rpaModel.getDealerMailboxes(compCode, userId);
+            mailbox = list.length > 0 ? await rpaModel.getDealerMailboxById(list[0].Connection_Id, compCode) : null;
+        }
+
+        if (!mailbox) {
+            return res.status(400).json({
+                success: false,
+                message: "No connected mailbox found for this dealer. Please connect Gmail or Outlook first.",
+            });
+        }
+
+        // Setup SSE Headers
+        res.setHeader("Content-Type", "text/event-stream");
+        res.setHeader("Cache-Control", "no-cache");
+        res.setHeader("Connection", "keep-alive");
+        res.setHeader("Access-Control-Allow-Origin", "*");
+        res.flushHeaders?.();
+
+        let step = 1;
+        const sendStep = (title, detail, extra = {}) => {
+            if (res.writableEnded) return;
+            res.write(`data: ${JSON.stringify({ step: step++, title, detail, timestamp: new Date().toISOString(), ...extra })}\n\n`);
+        };
+
+        const { chromium } = require("playwright");
+        sendStep("Initializing RPA Engine", `Connecting to ${mailbox.Provider} mailbox: ${mailbox.Mailbox_Email}...`);
+
+        let browser = null;
+        try {
+            browser = await chromium.launch({
+                headless: false,
+                args: ["--no-sandbox", "--disable-setuid-sandbox", "--start-maximized"],
+            });
+            const page = await browser.newPage();
+            await page.setViewportSize({ width: 1280, height: 800 }).catch(() => {});
+
+            const sendFrame = async () => {
+                if (res.writableEnded || page.isClosed()) return;
+                try {
+                    const buf = await page.screenshot({ type: "jpeg", quality: 60, timeout: 3000 });
+                    res.write(`data: ${JSON.stringify({ screenshot: buf.toString("base64") })}\n\n`);
+                } catch (_) {}
+            };
+
+            // Step 2: Open Portal
+            sendStep("Opening Target Portal", `Navigating to ${targetUrl}`, { currentUrl: targetUrl });
+            await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
+            await page.waitForTimeout(1500);
+            await sendFrame();
+
+            // Step 3: Enter Email
+            sendStep("Entering Dealer Email", `Submitting email address: ${mailbox.Mailbox_Email}`);
+            const emailInput = await page.waitForSelector("input#id_email, input[type='email'], input[name*='email' i]", { timeout: 15000 });
+            await emailInput.fill(mailbox.Mailbox_Email);
+            await page.waitForTimeout(500);
+            await sendFrame();
+
+            // Step 4: Click Send OTP
+            sendStep("Requesting OTP", "Clicking 'Send my login code' button...");
+            const requestTime = Date.now();
+            const submitBtn = await page.$("button#submit-id-email, button:has-text('login code'), button[type='submit']");
+            if (submitBtn) {
+                await submitBtn.click();
+            } else {
+                await emailInput.press("Enter");
+            }
+            await page.waitForTimeout(2000);
+            await sendFrame();
+
+            // Step 5: Query Mailbox via Official API
+            sendStep(
+                `Listening to ${mailbox.Provider} API`,
+                `Querying ${mailbox.Mailbox_Email} via official ${mailbox.Provider} API for incoming OTP...`
+            );
+
+            const otpResult = await emailProviderFactory.searchMailboxOtp(mailbox, {
+                sinceTimestamp: requestTime,
+                timeoutMs: 60000,
+            });
+
+            if (!otpResult || !otpResult.otp) {
+                const failReason = otpResult?.error || `No OTP email received in ${mailbox.Mailbox_Email} within 60 seconds.`;
+                throw new Error(failReason);
+            }
+
+            const detectedOtp = otpResult.otp;
+            sendStep("OTP Intercepted Successfully!", `Code: [ ${detectedOtp} ] (from: ${otpResult.from})`, {
+                otp: detectedOtp,
+                subject: otpResult.subject,
+                from: otpResult.from,
+                receivedAt: otpResult.receivedAt,
+                bodySnippet: otpResult.bodySnippet,
+            });
+
+            // Step 5b: Open Live Email Inbox Tab to show the user the received email live
+            sendStep("Opening Email Inbox Tab", `Displaying incoming ${mailbox.Provider} message from ${otpResult.from}...`);
+            try {
+                const emailPage = await browser.newPage();
+                await emailPage.setViewportSize({ width: 1280, height: 800 }).catch(() => {});
+
+                const isGoogle = mailbox.Provider === "GMAIL";
+                const providerBrand = isGoogle ? "Google Gmail" : "Microsoft Outlook";
+                const brandColor = isGoogle ? "#EA4335" : "#0078D4";
+                const brandIcon = isGoogle ? "✉️ Gmail" : "📧 Outlook";
+
+                const emailHtml = `
+                <!DOCTYPE html>
+                <html>
+                <head>
+                  <meta charset="utf-8">
+                  <title>${providerBrand} - Live Inbox</title>
+                  <style>
+                    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+                    body { background: #0b1120; color: #f8fafc; padding: 24px; min-height: 100vh; display: flex; flex-direction: column; justify-content: center; }
+                    .window { max-width: 960px; margin: 0 auto; width: 100%; background: #1e293b; border-radius: 20px; border: 1px solid #334155; overflow: hidden; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7); }
+                    .header { background: #0f172a; padding: 18px 28px; border-bottom: 1px solid #334155; display: flex; align-items: center; justify-content: space-between; }
+                    .brand { display: flex; align-items: center; gap: 12px; font-weight: 800; font-size: 18px; color: ${brandColor}; }
+                    .badge { background: rgba(59, 130, 246, 0.15); border: 1px solid #3b82f6; color: #60a5fa; font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 9999px; }
+                    .account { font-size: 13px; color: #94a3b8; }
+                    .email-content { padding: 32px; }
+                    .subject { font-size: 24px; font-weight: 800; color: #ffffff; margin-bottom: 16px; }
+                    .meta { display: flex; justify-content: space-between; padding-bottom: 20px; border-bottom: 1px solid #334155; margin-bottom: 24px; font-size: 13px; color: #94a3b8; }
+                    .meta strong { color: #f1f5f9; }
+                    .otp-box { background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(5, 150, 105, 0.22)); border: 2px dashed #10b981; border-radius: 18px; padding: 26px; text-align: center; margin: 24px 0; }
+                    .otp-label { font-size: 12px; text-transform: uppercase; font-weight: 800; letter-spacing: 3px; color: #34d399; margin-bottom: 8px; }
+                    .otp-code { font-size: 46px; font-weight: 900; letter-spacing: 10px; font-family: monospace; color: #ffffff; text-shadow: 0 0 25px rgba(16, 185, 129, 0.6); }
+                    .body-snippet { font-size: 14px; line-height: 1.6; color: #cbd5e1; background: #0f172a; padding: 20px; border-radius: 14px; border: 1px solid #334155; white-space: pre-wrap; }
+                    .footer-notice { margin-top: 24px; text-align: center; font-size: 12px; color: #64748b; }
+                  </style>
+                </head>
+                <body>
+                  <div class="window">
+                    <div class="header">
+                      <div class="brand">
+                        <span>${brandIcon}</span>
+                        <span>${providerBrand} - Official Mailbox</span>
+                        <span class="badge">LIVE INTERCEPTED</span>
+                      </div>
+                      <div class="account">${mailbox.Mailbox_Email}</div>
+                    </div>
+                    <div class="email-content">
+                      <h1 class="subject">${otpResult.subject || "Login Verification Code"}</h1>
+                      <div class="meta">
+                        <div>From: <strong>${otpResult.from || "Verification Service"}</strong></div>
+                        <div>Received: <strong>${new Date(otpResult.receivedAt || Date.now()).toLocaleTimeString()}</strong></div>
+                      </div>
+                      <div class="otp-box">
+                        <div class="otp-label">Verification OTP Detected</div>
+                        <div class="otp-code">${detectedOtp}</div>
+                      </div>
+                      <div class="body-snippet">${otpResult.bodySnippet || `Your verification code is ${detectedOtp}. Please enter this code to complete your login.`}</div>
+                      <div class="footer-notice">Auto-intercepted via Autovyn RPA Official Mailbox Engine</div>
+                    </div>
+                  </div>
+                </body>
+                </html>
+                `;
+
+                await emailPage.setContent(emailHtml);
+                await emailPage.waitForTimeout(400);
+
+                if (!res.writableEnded) {
+                    const emailBuf = await emailPage.screenshot({ type: "jpeg", quality: 75, timeout: 3000 });
+                    res.write(`data: ${JSON.stringify({ screenshot: emailBuf.toString("base64") })}\n\n`);
+                }
+
+                // Show email on screen for 2.5 seconds
+                await page.waitForTimeout(2500);
+                await emailPage.close().catch(() => {});
+
+                // Switch back to target portal tab and send frame
+                await page.bringToFront();
+                await sendFrame();
+            } catch (tabErr) {
+                console.warn("[RPA-CONTROLLER] Email tab preview warning:", tabErr.message);
+            }
+
+            // Step 6: Enter OTP in Portal
+            sendStep("Filling OTP into Portal", `Auto-typing verification code ${detectedOtp}...`);
+            const otpInput = await page.waitForSelector(
+                "input[name*='otp' i], input[id*='otp' i], input[placeholder*='otp' i], input[placeholder*='code' i], input[type='number'], input[maxlength='6']",
+                { timeout: 15000 }
+            );
+            await otpInput.fill("");
+            await otpInput.type(detectedOtp, { delay: 100 });
+            await page.waitForTimeout(500);
+            await sendFrame();
+
+            // Step 7: Verify / Submit
+            sendStep("Verifying Login", "Submitting OTP verification...");
+            const verifyBtn = await page.$("button:has-text('Verify'), button:has-text('Submit'), button:has-text('Login'), button[type='submit']");
+            if (verifyBtn) {
+                await verifyBtn.click();
+            } else {
+                await otpInput.press("Enter");
+            }
+
+            await page.waitForTimeout(5000);
+            await sendFrame();
+
+            const finalUrl = page.url();
+            res.write(
+                `data: ${JSON.stringify({
+                    completed: true,
+                    success: true,
+                    title: "Dealer Login Complete!",
+                    otp: detectedOtp,
+                    finalUrl,
+                    message: `Successfully authenticated via ${mailbox.Provider} OTP: ${detectedOtp}`,
+                })}\n\n`
+            );
+            res.end();
+        } catch (err) {
+            console.error("[RPA-CONTROLLER] Automation error:", err);
+            if (!res.writableEnded) {
+                res.write(
+                    `data: ${JSON.stringify({
+                        completed: true,
+                        success: false,
+                        title: "Automation Failed",
+                        message: err.message,
+                    })}\n\n`
+                );
+                res.end();
+            }
+        } finally {
+            setTimeout(() => {
+                if (browser) browser.close().catch(() => {});
+            }, 10000);
+        }
+    } catch (topErr) {
+        console.error("[RPA-CONTROLLER] Stream initialization error:", topErr);
+        if (!res.headersSent) {
+            res.status(500).json({ success: false, error: topErr.message });
+        }
+    }
+}
+
+const vynfinanceService = require("./vynfinance.service");
+
+/**
+ * POST /api/rpa/vynfinance/login
+ * Trigger VYNFINANCE desktop login automation
+ */
+async function triggerVynfinanceLogin(req, res) {
+    try {
+        const username = req.body?.username || "admin";
+        const password = req.body?.password || "$ecure@0273";
+        const rdpPassword = req.body?.rdpPassword || "user@123";
+        const dateFrom = req.body?.dateFrom || "";
+        const dateUpto = req.body?.dateUpto || "";
+        const submitButton = req.body?.submitButton || "email";
+        const action = req.body?.action || "full";
+
+        const result = await vynfinanceService.runVynfinanceAutomation({
+            username,
+            password,
+            rdpPassword,
+            dateFrom,
+            dateUpto,
+            submitButton,
+            action,
+        });
+
+        res.json(result);
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] VYNFINANCE trigger error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * GET /api/rpa/vynfinance/live-stream
+ * Live SSE stream for VYNFINANCE desktop login automation
+ */
+async function streamVynfinanceAutomation(req, res) {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.flushHeaders?.();
+
+    let step = 1;
+    const sendStep = (title, detail, extra = {}) => {
+        if (res.writableEnded) return;
+        res.write(`data: ${JSON.stringify({ step: step++, title, detail, timestamp: new Date().toISOString(), ...extra })}\n\n`);
+    };
+
+    try {
+        const username = req.query?.username || "admin";
+        const password = req.query?.password || "$ecure@0273";
+        const rdpPassword = req.query?.rdpPassword || "user@123";
+        const dateFrom = req.query?.dateFrom || "";
+        const dateUpto = req.query?.dateUpto || "";
+        const submitButton = req.query?.submitButton || "email";
+        const action = req.query?.action || "full";
+
+        sendStep("Initializing AUTOVYN-STARTUP RPA", `Target: AUTOVYN-STARTUP_atendra (Desktop), Mode: ${action}, Submit: ${submitButton}, User: ${username}...`);
+
+        const result = await vynfinanceService.runVynfinanceAutomation({
+            username,
+            password,
+            rdpPassword,
+            dateFrom,
+            dateUpto,
+            submitButton,
+            action,
+            onLog: (msg, info) => {
+                if (info && info.step) {
+                    sendStep(msg, `Step ${info.step} in progress...`);
+                } else if (msg.includes("[STEP")) {
+                    sendStep("Automation Progress", msg);
+                }
+            },
+        });
+
+        res.write(`data: ${JSON.stringify({ completed: true, ...result })}\n\n`);
+        res.end();
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] VYNFINANCE stream error:", err);
+        if (!res.writableEnded) {
+            res.write(`data: ${JSON.stringify({ completed: true, success: false, error: err.message })}\n\n`);
+            res.end();
+        }
+    }
+}
 
 module.exports = {
     getHealth,
@@ -293,4 +1043,24 @@ module.exports = {
     downloadAttendance,
     streamAttendance,
     downloadAttendanceFile,
+    getWhatsAppStatus,
+    streamWhatsAppQr,
+    readWhatsAppOtp,
+    disconnectWhatsApp,
+    streamWhatsAppAutomation,
+    getOutlookStatus,
+    readOutlookOtp,
+    disconnectOutlook,
+    streamOutlookAutomation,
+    getEmailOAuthUrl,
+    handleEmailOAuthCallback,
+    getDealerMailboxes,
+    testDealerMailbox,
+    readDealerEmailOtp,
+    disconnectDealerMailbox,
+    streamDealerEmailAutomation,
+    triggerVynfinanceLogin,
+    streamVynfinanceAutomation,
 };
+
+

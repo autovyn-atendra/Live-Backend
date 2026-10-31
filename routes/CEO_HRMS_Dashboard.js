@@ -1,4 +1,17 @@
 const { dbname } = require("../utils/dbconfig");
+const ExcelJS = require("exceljs");
+
+// Helper to build robust location filter supporting single branch, multiple branches,
+// and matching against both LOCATION and Loc_code columns across EMPLOYEEMASTER
+function buildLocationFilter(branchInput, tableAlias = "EM") {
+    if (!branchInput) return "";
+    const locArray = Array.isArray(branchInput)
+        ? branchInput
+        : String(branchInput).split(",").map(s => s.trim()).filter(Boolean);
+    if (locArray.length === 0) return "";
+    const locValues = locArray.map(l => `'${String(l).replace(/'/g, "''")}'`).join(",");
+    return `AND (${tableAlias}.LOCATION IN (${locValues}) OR ${tableAlias}.Loc_code IN (${locValues}))`;
+}
 
 // ============================================================================
 // 1. HEADCOUNT & OVERVIEW STATS (Active, Depts, Designations, New Hires, Trends)
@@ -8,16 +21,7 @@ exports.getDashboardData = async (req, res) => {
     try {
         const { range = 6, location = "", month = "", year = new Date().getFullYear(), login_loc, loc_code, Loc_code } = req.body;
         const branchInput = login_loc || loc_code || Loc_code;
-        let loginLocFilter = "";
-        if (branchInput) {
-            const locArray = Array.isArray(branchInput)
-                ? branchInput
-                : String(branchInput).split(',').map(s => s.trim()).filter(Boolean);
-            if (locArray.length > 0) {
-                const locValues = locArray.map(l => `'${String(l).replace(/'/g, "''")}'`).join(",");
-                loginLocFilter = `AND EM.LOCATION IN (${locValues})`;
-            }
-        }
+        const loginLocFilter = buildLocationFilter(branchInput, "EM");
 
         // Get current date info
         const currentDate = new Date();
@@ -315,18 +319,8 @@ exports.getAttendanceDashboardData = async (req, res) => {
             endDate = tmp;
         }
 
-        // Clean direct LOCATION IN filter
-        let locFilter = "";
         const locInput = Loc_code || req.body.login_loc || req.body.loc_code;
-        if (locInput) {
-            const locArray = Array.isArray(locInput)
-                ? locInput
-                : String(locInput).split(",").map(s => s.trim()).filter(Boolean);
-            if (locArray.length > 0) {
-                const locValues = locArray.map(l => `'${String(l).replace(/'/g, "''")}'`).join(",");
-                locFilter = `AND EM.LOCATION IN (${locValues})`;
-            }
-        }
+        const locFilter = buildLocationFilter(locInput, "EM");
 
         const shiftVal = req.body.shift || req.body.shiftstarttime;
         let shiftFilter = "";
@@ -350,7 +344,8 @@ SELECT DISTINCT
 FROM Misc_Mst M WITH (NOLOCK)
 INNER JOIN EMPLOYEEMASTER EM WITH (NOLOCK)
     ON EM.EMP_SHIFT = M.Misc_Code
-WHERE (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')
+WHERE (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '' OR CAST(EM.LASTWOR_DATE AS DATE) >= :selectedDate)
+  AND (EM.CURRENTJOINDATE IS NULL OR EM.CURRENTJOINDATE = '' OR CAST(EM.CURRENTJOINDATE AS DATE) <= :selectedDate)
   AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
   AND M.Misc_Type = 90
   AND (ISNULL(M.Export_Type, 0) < 3)
@@ -370,112 +365,195 @@ ORDER BY M.Misc_Name, M.Misc_Code;
             graphEndDate = yesterdayStr;
         }
 
-        // Query 2: Day-wise attendance graph data (Strictly matching user queries)
+        const LeftEmp = req.body.LeftEmp;
+        const leftEmpRangeFilter = (LeftEmp == 1)
+            ? "AND (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '' OR CAST(EM.LASTWOR_DATE AS DATE) >= CAST(atn.dateoffice AS DATE))"
+            : "AND (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')";
+        const leftEmpDateFilter = (LeftEmp == 1)
+            ? "AND (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '' OR CAST(EM.LASTWOR_DATE AS DATE) >= :selectedDate)"
+            : "AND (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')";
+
+        // Query 2: Day-wise attendance graph data (Using attendanceReport logic)
         const graphQuery = `
-SELECT
-    CONVERT(VARCHAR(10), A.dateoffice, 120) AS DATE_LABEL,
-    DATENAME(WEEKDAY, A.dateoffice) AS DAY_NAME,
-    COUNT(DISTINCT CASE WHEN UPPER(LTRIM(RTRIM(A.status))) = 'P' THEN A.Emp_Code END) AS PRESENT,
-    COUNT(DISTINCT CASE WHEN UPPER(LTRIM(RTRIM(A.status))) = 'A' THEN A.Emp_Code END) AS ABSENT,
-    COUNT(DISTINCT CASE WHEN M.Misc_Type = 92 AND M.Assessable_Column IS NOT NULL THEN A.Emp_Code END) AS ON_LEAVE,
-    COUNT(DISTINCT CASE WHEN UPPER(LTRIM(RTRIM(A.status))) = 'WO' THEN A.Emp_Code END) AS WEEKLY_OFF,
-    COUNT(DISTINCT A.Emp_Code) AS TOTAL
-FROM attendancetable A WITH (NOLOCK)
-INNER JOIN EMPLOYEEMASTER EM WITH (NOLOCK)
-    ON A.Emp_Code = EM.EMPCODE
-LEFT JOIN Misc_Mst M WITH (NOLOCK)
-    ON M.Misc_Code = A.mipunch_reason
-   AND M.Misc_Type = 92
-   AND M.Assessable_Column IS NOT NULL
-   AND (ISNULL(M.Export_Type, 0) < 3)
-WHERE (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')
-  AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
-  AND A.dateoffice >= :startDate AND A.dateoffice < DATEADD(DAY, 1, :endDate)
-  ${locFilter}
-  ${deptFilter}
-  ${shiftFilter}
-GROUP BY CONVERT(VARCHAR(10), A.dateoffice, 120), DATENAME(WEEKDAY, A.dateoffice)
-ORDER BY DATE_LABEL ASC;
+;WITH DateRange AS (
+    SELECT CAST(:startDate AS DATE) AS DateValue
+    UNION ALL
+    SELECT DATEADD(DAY, 1, DateValue)
+    FROM DateRange
+    WHERE DateValue < CAST(:endDate AS DATE)
+),
+DailyEmp AS (
+    SELECT 
+        CAST(atn.dateoffice AS DATE) AS dateoffice,
+        atn.emp_code,
+        LTRIM(RTRIM(MAX(atn.status))) AS status,
+        LTRIM(RTRIM(MAX(atn.flag))) AS flag,
+        MIN(atn.in1) AS in1,
+        MAX(atn.shiftstarttime) AS shiftstarttime,
+        MAX(ISNULL(atn.latearrival, 0)) AS latearrival
+    FROM attendancetable atn WITH (NOLOCK)
+    JOIN employeemaster EM WITH (NOLOCK) ON EM.empcode = atn.emp_code
+    JOIN Employee_AtnStatus eas WITH (NOLOCK) ON eas.Status = atn.Status
+    WHERE atn.dateoffice >= :startDate 
+      AND atn.dateoffice < DATEADD(DAY, 1, :endDate)
+      AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
+      AND (EM.CURRENTJOINDATE IS NULL OR EM.CURRENTJOINDATE = '' OR CAST(EM.CURRENTJOINDATE AS DATE) <= CAST(atn.dateoffice AS DATE))
+      ${leftEmpRangeFilter}
+      ${locFilter}
+      ${deptFilter}
+      ${shiftFilter}
+    GROUP BY CAST(atn.dateoffice AS DATE), atn.emp_code
+)
+SELECT 
+    CONVERT(VARCHAR(10), D.DateValue, 120) AS DATE_LABEL,
+    DATENAME(WEEKDAY, D.DateValue) AS DAY_NAME,
+    COUNT(DE.emp_code) AS TOTAL,
+    COUNT(CASE 
+        WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN NULL
+        WHEN D.DateValue >= CAST(GETDATE() AS DATE) THEN
+            CASE 
+                WHEN (DE.flag = 'WO' OR DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN NULL
+                WHEN (DE.flag = 'P' OR (DE.flag <> 'A' AND DE.flag IS NOT NULL AND DE.flag <> '' AND DE.flag <> 'WO')) THEN 1 
+                ELSE NULL 
+            END
+        ELSE
+            CASE 
+                WHEN (DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN NULL
+                WHEN (EAS.Present = 1 OR EAS.HalfDay = 1 OR EAS.Relaxation = 1 OR ISNULL(EAS.Value, 0) > 0 
+                      OR DE.status IN ('P', 'EG', 'DEV', 'MP', 'LP', 'TO', 'HP', 'WOP', 'POW', 'P1F', 'P2F', 'PHD', 'HLF')) THEN 1 
+                ELSE NULL 
+            END
+    END) AS PRESENT,
+    COUNT(CASE 
+        WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN 1
+    END) AS ON_LEAVE,
+    COUNT(CASE 
+        WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN NULL
+        WHEN D.DateValue >= CAST(GETDATE() AS DATE) THEN
+            CASE WHEN (DE.flag = 'WO' OR DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN 1 ELSE NULL END
+        ELSE
+            CASE WHEN (DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN 1 ELSE NULL END
+    END) AS WEEKLY_OFF,
+    COUNT(CASE 
+        WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN NULL
+        WHEN D.DateValue >= CAST(GETDATE() AS DATE) THEN
+            CASE 
+                WHEN (DE.flag = 'WO' OR DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN NULL
+                WHEN (DE.flag = 'P' OR (DE.flag <> 'A' AND DE.flag IS NOT NULL AND DE.flag <> '' AND DE.flag <> 'WO')) THEN NULL 
+                ELSE 1 
+            END
+        ELSE
+            CASE 
+                WHEN (DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN NULL
+                WHEN (EAS.Present = 1 OR EAS.HalfDay = 1 OR EAS.Relaxation = 1 OR ISNULL(EAS.Value, 0) > 0 
+                      OR DE.status IN ('P', 'EG', 'DEV', 'MP', 'LP', 'TO', 'HP', 'WOP', 'POW', 'P1F', 'P2F', 'PHD', 'HLF')) THEN NULL 
+                ELSE 1 
+            END
+    END) AS ABSENT,
+    COUNT(CASE 
+        WHEN (
+            (D.DateValue >= CAST(GETDATE() AS DATE) AND (DE.flag = 'P' OR (DE.flag <> 'A' AND DE.flag IS NOT NULL AND DE.flag <> '' AND DE.flag <> 'WO')))
+            OR
+            (D.DateValue < CAST(GETDATE() AS DATE) AND (EAS.Present = 1 OR EAS.HalfDay = 1 OR EAS.Relaxation = 1 OR ISNULL(EAS.Value, 0) > 0 
+                  OR DE.status IN ('P', 'EG', 'DEV', 'MP', 'LP', 'TO', 'HP', 'WOP', 'POW', 'P1F', 'P2F', 'PHD', 'HLF')))
+        )
+         AND DE.in1 IS NOT NULL
+         AND (
+             ISNULL(DE.latearrival, 0) > 0
+             OR (ISNULL(DE.shiftstarttime, 0) > 0 AND CAST(DE.in1 AS TIME) > CAST(DATEADD(MINUTE, FLOOR(DE.shiftstarttime) * 60 + ROUND((DE.shiftstarttime - FLOOR(DE.shiftstarttime)) * 100, 0), CAST('00:00:00' AS DATETIME)) AS TIME))
+             OR (ISNULL(DE.shiftstarttime, 0) = 0 AND CAST(DE.in1 AS TIME) > '09:30:00')
+         ) THEN 1
+    END) AS LATE
+FROM DateRange D
+LEFT JOIN DailyEmp DE ON DE.dateoffice = D.DateValue
+LEFT JOIN Employee_AtnStatus EAS WITH (NOLOCK) ON EAS.Status = DE.status
+GROUP BY D.DateValue
+ORDER BY D.DateValue ASC
+OPTION (MAXRECURSION 0);
 `;
 
         // Query 3: Department Stats Blocks
         const deptStatsQuery = `
-;WITH AT_DEDUP AS (
-    SELECT
-      AT.*,
-      M.Assessable_Column,
-      ROW_NUMBER() OVER (
-        PARTITION BY AT.Emp_Code, CAST(AT.DATEOFFICE AS DATE)
-        ORDER BY 
-          CASE WHEN ISNULL(M.Assessable_Column, 0) >= 1 THEN 0 ELSE 1 END,
-          CASE WHEN AT.IN1 IS NOT NULL THEN 0 ELSE 1 END,
-          CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(AT.flag, '')))) = 'P' OR UPPER(LTRIM(RTRIM(ISNULL(AT.status, '')))) = 'P' THEN 0 ELSE 1 END,
-          AT.DATEOFFICE DESC
-      ) AS rn
-    FROM attendancetable AT WITH (NOLOCK)
-    LEFT JOIN Misc_Mst M WITH (NOLOCK)
-      ON AT.mipunch_reason = M.Misc_Code AND M.Misc_Type = 92 AND (ISNULL(M.Export_Type, 0) < 3)
-    WHERE CAST(AT.DATEOFFICE AS DATE) = :selectedDate
+;WITH DailyEmp AS (
+    SELECT 
+        atn.emp_code,
+        EM.Division,
+        LTRIM(RTRIM(MAX(atn.status))) AS status,
+        LTRIM(RTRIM(MAX(atn.flag))) AS flag
+    FROM attendancetable atn WITH (NOLOCK)
+    JOIN employeemaster EM WITH (NOLOCK) ON EM.empcode = atn.emp_code
+    JOIN Employee_AtnStatus eas WITH (NOLOCK) ON eas.Status = atn.Status
+    WHERE atn.dateoffice >= :selectedDate 
+      AND atn.dateoffice < DATEADD(DAY, 1, :selectedDate)
+      AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
+      AND (EM.CURRENTJOINDATE IS NULL OR EM.CURRENTJOINDATE = '' OR CAST(EM.CURRENTJOINDATE AS DATE) <= CAST(atn.dateoffice AS DATE))
+      ${leftEmpDateFilter}
+      ${locFilter}
+      ${deptFilter}
+      ${shiftFilter}
+    GROUP BY atn.emp_code, EM.Division
 )
 SELECT
     MM.Misc_Code AS DEPT_CODE,
     MM.Misc_Name AS DEPT_NAME,
-    COUNT(EM.EmpCode) AS TOTAL,
-    COUNT(
-      CASE
-        WHEN ISNULL(AT.Assessable_Column, 0) >= 1 THEN NULL
-        WHEN UPPER(LTRIM(RTRIM(ISNULL(AT.STATUS, '')))) = 'WO' OR UPPER(LTRIM(RTRIM(ISNULL(AT.FLAG, '')))) = 'WO' THEN NULL
-        WHEN UPPER(LTRIM(RTRIM(ISNULL(AT.FLAG, '')))) = 'P' OR UPPER(LTRIM(RTRIM(ISNULL(AT.STATUS, '')))) = 'P' THEN 1
-      END
-    ) AS PRESENT,
-    COUNT(
-      CASE
-        WHEN ISNULL(AT.Assessable_Column, 0) >= 1 THEN NULL
-        WHEN UPPER(LTRIM(RTRIM(ISNULL(AT.STATUS, '')))) = 'WO' OR UPPER(LTRIM(RTRIM(ISNULL(AT.FLAG, '')))) = 'WO' THEN NULL
-        WHEN UPPER(LTRIM(RTRIM(ISNULL(AT.FLAG, '')))) = 'A' OR UPPER(LTRIM(RTRIM(ISNULL(AT.STATUS, '')))) = 'A' OR AT.Emp_Code IS NULL THEN 1
-      END
-    ) AS ABSENT,
-    COUNT(
-      CASE
-        WHEN ISNULL(AT.Assessable_Column, 0) >= 1 THEN 1
-      END
-    ) AS ON_LEAVE
+    COUNT(DE.emp_code) AS TOTAL,
+    COUNT(CASE 
+        WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN NULL
+        WHEN CAST(:selectedDate AS DATE) >= CAST(GETDATE() AS DATE) THEN
+            CASE 
+                WHEN (DE.flag = 'WO' OR DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN NULL
+                WHEN (DE.flag = 'P' OR (DE.flag <> 'A' AND DE.flag IS NOT NULL AND DE.flag <> '' AND DE.flag <> 'WO')) THEN 1 
+                ELSE NULL 
+            END
+        ELSE
+            CASE 
+                WHEN (DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN NULL
+                WHEN (EAS.Present = 1 OR EAS.HalfDay = 1 OR EAS.Relaxation = 1 OR ISNULL(EAS.Value, 0) > 0 
+                      OR DE.status IN ('P', 'EG', 'DEV', 'MP', 'LP', 'TO', 'HP', 'WOP', 'POW', 'P1F', 'P2F', 'PHD', 'HLF')) THEN 1 
+                ELSE NULL 
+            END
+    END) AS PRESENT,
+    COUNT(CASE 
+        WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN NULL
+        WHEN CAST(:selectedDate AS DATE) >= CAST(GETDATE() AS DATE) THEN
+            CASE 
+                WHEN (DE.flag = 'WO' OR DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN NULL
+                WHEN (DE.flag = 'P' OR (DE.flag <> 'A' AND DE.flag IS NOT NULL AND DE.flag <> '' AND DE.flag <> 'WO')) THEN NULL 
+                ELSE 1 
+            END
+        ELSE
+            CASE 
+                WHEN (DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN NULL
+                WHEN (EAS.Present = 1 OR EAS.HalfDay = 1 OR EAS.Relaxation = 1 OR ISNULL(EAS.Value, 0) > 0 
+                      OR DE.status IN ('P', 'EG', 'DEV', 'MP', 'LP', 'TO', 'HP', 'WOP', 'POW', 'P1F', 'P2F', 'PHD', 'HLF')) THEN NULL 
+                ELSE 1 
+            END
+    END) AS ABSENT,
+    COUNT(CASE 
+        WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN 1
+    END) AS ON_LEAVE
 FROM MISC_MST MM
-LEFT JOIN EmployeeMaster EM
-    ON EM.Division = MM.Misc_Code
-    AND (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')
-    AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
-    ${locFilter}
-    ${shiftFilter}
-LEFT JOIN AT_DEDUP AT
-    ON LTRIM(RTRIM(CONVERT(varchar(50), AT.Emp_Code))) = LTRIM(RTRIM(CONVERT(varchar(50), EM.EmpCode)))
-    AND AT.rn = 1
-WHERE
-    MM.Misc_Type = 68
-    AND ISNULL(MM.Export_Type,0) < 3
+INNER JOIN DailyEmp DE ON DE.Division = MM.Misc_Code
+LEFT JOIN Employee_AtnStatus EAS WITH (NOLOCK) ON EAS.Status = DE.status
+WHERE MM.Misc_Type = 68 AND ISNULL(MM.Export_Type, 0) < 3
 GROUP BY MM.Misc_Code, MM.Misc_Name
-ORDER BY MM.Misc_Name
+ORDER BY MM.Misc_Name;
 `;
 
         // Query 4: Employee List for Department
         const employeeQuery = `
-;WITH AT_DEDUP AS (
-    SELECT
-      AT.*,
-      M.Assessable_Column,
-      M.Misc_Name AS LEAVE_NAME,
-      ROW_NUMBER() OVER (
-        PARTITION BY AT.Emp_Code, CAST(AT.DATEOFFICE AS DATE)
-        ORDER BY 
-          CASE WHEN ISNULL(M.Assessable_Column, 0) >= 1 THEN 0 ELSE 1 END,
-          CASE WHEN AT.IN1 IS NOT NULL THEN 0 ELSE 1 END,
-          CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(AT.flag, '')))) = 'P' OR UPPER(LTRIM(RTRIM(ISNULL(AT.status, '')))) = 'P' THEN 0 ELSE 1 END,
-          AT.DATEOFFICE DESC
-      ) AS rn
-    FROM attendancetable AT WITH (NOLOCK)
-    LEFT JOIN Misc_Mst M WITH (NOLOCK)
-      ON AT.mipunch_reason = M.Misc_Code AND M.Misc_Type = 92 AND (ISNULL(M.Export_Type, 0) < 3)
-    WHERE CAST(AT.DATEOFFICE AS DATE) = :selectedDate
+;WITH DailyEmp AS (
+    SELECT 
+        atn.emp_code,
+        LTRIM(RTRIM(MAX(atn.status))) AS status,
+        LTRIM(RTRIM(MAX(atn.flag))) AS flag,
+        MIN(atn.in1) AS in1,
+        MAX(atn.out1) AS out1
+    FROM attendancetable atn WITH (NOLOCK)
+    JOIN Employee_AtnStatus eas WITH (NOLOCK) ON eas.Status = atn.Status
+    WHERE atn.dateoffice >= :selectedDate 
+      AND atn.dateoffice < DATEADD(DAY, 1, :selectedDate)
+    GROUP BY atn.emp_code
 )
 SELECT
     EM.EmpCode                                        AS EMP_CODE,
@@ -483,37 +561,39 @@ SELECT
     EM.EMPLOYEEDesignation                            AS DESIGNATION,
     EM.EmployeeType                                   AS EMPLOYEE_TYPE,
     DEPT.Misc_Name                                    AS DEPARTMENT,
-    CONVERT(VARCHAR(8), AT.IN1, 108)                  AS LOGIN_TIME,
-    CONVERT(VARCHAR(8), AT.OUT1, 108)                 AS LOGOUT_TIME,
-    AT.STATUS                                         AS ATTENDANCE_STATUS,
+    CONVERT(VARCHAR(8), DE.in1, 108)                  AS LOGIN_TIME,
+    CONVERT(VARCHAR(8), DE.out1, 108)                 AS LOGOUT_TIME,
+    DE.status                                         AS ATTENDANCE_STATUS,
     CASE
-        WHEN ISNULL(AT.Assessable_Column, 0) >= 1 THEN 'LEAVE'
-        WHEN UPPER(LTRIM(RTRIM(ISNULL(AT.STATUS, '')))) = 'WO' OR UPPER(LTRIM(RTRIM(ISNULL(AT.FLAG, '')))) = 'WO' THEN 'WEEKLY OFF'
-        WHEN UPPER(LTRIM(RTRIM(ISNULL(AT.FLAG, '')))) = 'P' OR UPPER(LTRIM(RTRIM(ISNULL(AT.STATUS, '')))) = 'P' THEN 'PRESENT'
-        WHEN UPPER(LTRIM(RTRIM(ISNULL(AT.FLAG, '')))) = 'A' OR UPPER(LTRIM(RTRIM(ISNULL(AT.STATUS, '')))) = 'A' OR AT.Emp_Code IS NULL THEN 'ABSENT'
-        ELSE 'ABSENT'
+        WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN 'LEAVE'
+        WHEN CAST(:selectedDate AS DATE) >= CAST(GETDATE() AS DATE) THEN
+            CASE
+                WHEN (DE.flag = 'WO' OR DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN 'WEEKLY OFF'
+                WHEN (DE.flag = 'P' OR (DE.flag <> 'A' AND DE.flag IS NOT NULL AND DE.flag <> '' AND DE.flag <> 'WO')) THEN 'PRESENT'
+                ELSE 'ABSENT'
+            END
+        ELSE
+            CASE
+                WHEN (DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN 'WEEKLY OFF'
+                WHEN (EAS.Present = 1 OR EAS.HalfDay = 1 OR EAS.Relaxation = 1 OR ISNULL(EAS.Value, 0) > 0 
+                      OR DE.status IN ('P', 'EG', 'DEV', 'MP', 'LP', 'TO', 'HP', 'WOP', 'POW', 'P1F', 'P2F', 'PHD', 'HLF')) THEN 'PRESENT'
+                ELSE 'ABSENT'
+            END
     END                                                AS PUNCH_STATUS,
     ED.DOC_PATH                                       AS PHOTO_PATH
-FROM EmployeeMaster EM
-LEFT JOIN AT_DEDUP AT
-       ON LTRIM(RTRIM(CONVERT(varchar(50), AT.Emp_Code))) = LTRIM(RTRIM(CONVERT(varchar(50), EM.EmpCode)))
-      AND AT.rn = 1
-LEFT JOIN MISC_MST DEPT
-       ON DEPT.Misc_Type = 68
-      AND DEPT.Misc_Code = EM.Division
-      AND ISNULL(DEPT.Export_Type,0) < 3
-LEFT JOIN EMP_DOCS ED
-       ON ED.EMP_CODE = EM.EmpCode
-      AND ED.columndoc_type = 'EMPLOYEE'
-      AND ED.Seq_No = 1
-      AND ISNULL(ED.export_type,0) < 3
+FROM DailyEmp DE
+INNER JOIN EmployeeMaster EM WITH (NOLOCK) ON EM.EmpCode = DE.emp_code
+LEFT JOIN Employee_AtnStatus EAS WITH (NOLOCK) ON EAS.Status = DE.status
+LEFT JOIN MISC_MST DEPT ON DEPT.Misc_Type = 68 AND DEPT.Misc_Code = EM.Division AND ISNULL(DEPT.Export_Type,0) < 3
+LEFT JOIN EMP_DOCS ED ON ED.EMP_CODE = EM.EmpCode AND ED.columndoc_type = 'EMPLOYEE' AND ED.Seq_No = 1 AND ISNULL(ED.export_type,0) < 3
 WHERE 1=1
-    AND (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')
-    AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
-    ${locFilter}
-    ${deptFilter}
-    ${shiftFilter}
-ORDER BY EM.EmpFirstName
+  AND (EM.CURRENTJOINDATE IS NULL OR EM.CURRENTJOINDATE = '' OR CAST(EM.CURRENTJOINDATE AS DATE) <= :selectedDate)
+  AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
+  ${leftEmpDateFilter}
+  ${locFilter}
+  ${deptFilter}
+  ${shiftFilter}
+ORDER BY EM.EmpFirstName;
 `;
 
         // Query 5: Pending Leaves
@@ -529,7 +609,8 @@ SELECT
 FROM attendancetable AT
 INNER JOIN EmployeeMaster EM
     ON AT.Emp_Code = EM.EmpCode
-    AND (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')
+    AND (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '' OR CAST(EM.LASTWOR_DATE AS DATE) >= :selectedDate)
+    AND (EM.CURRENTJOINDATE IS NULL OR EM.CURRENTJOINDATE = '' OR CAST(EM.CURRENTJOINDATE AS DATE) <= :selectedDate)
     AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
     ${locFilter}
     ${shiftFilter}
@@ -555,32 +636,137 @@ ORDER BY AT.DATEOFFICE ASC
 
         // Date range absent & present metrics matching user queries
         const rangeSummaryQuery = `
+;WITH DailyEmp AS (
+    SELECT 
+        CAST(atn.dateoffice AS DATE) AS dateoffice,
+        atn.emp_code,
+        LTRIM(RTRIM(MAX(atn.status))) AS status,
+        LTRIM(RTRIM(MAX(atn.flag))) AS flag
+    FROM attendancetable atn WITH (NOLOCK)
+    JOIN employeemaster EM WITH (NOLOCK) ON EM.empcode = atn.emp_code
+    JOIN Employee_AtnStatus eas WITH (NOLOCK) ON eas.Status = atn.Status
+    WHERE atn.dateoffice >= :startDate 
+      AND atn.dateoffice < DATEADD(DAY, 1, :endDate)
+      AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
+      AND (EM.CURRENTJOINDATE IS NULL OR EM.CURRENTJOINDATE = '' OR CAST(EM.CURRENTJOINDATE AS DATE) <= CAST(atn.dateoffice AS DATE))
+      ${leftEmpRangeFilter}
+      ${locFilter}
+      ${deptFilter}
+      ${shiftFilter}
+    GROUP BY CAST(atn.dateoffice AS DATE), atn.emp_code
+),
+EmployeeDailyStatus AS (
+    SELECT 
+        DE.dateoffice,
+        DE.emp_code AS EMPCODE,
+        CASE
+            WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN 'LEAVE'
+            WHEN DE.dateoffice >= CAST(GETDATE() AS DATE) THEN
+                CASE
+                    WHEN (DE.flag = 'WO' OR DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN 'WEEKLY_OFF'
+                    WHEN (DE.flag = 'P' OR (DE.flag <> 'A' AND DE.flag IS NOT NULL AND DE.flag <> '' AND DE.flag <> 'WO')) THEN 'PRESENT'
+                    ELSE 'ABSENT'
+                END
+            ELSE
+                CASE
+                    WHEN (DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN 'WEEKLY_OFF'
+                    WHEN (EAS.Present = 1 OR EAS.HalfDay = 1 OR EAS.Relaxation = 1 OR ISNULL(EAS.Value, 0) > 0 
+                          OR DE.status IN ('P', 'EG', 'DEV', 'MP', 'LP', 'TO', 'HP', 'WOP', 'POW', 'P1F', 'P2F', 'PHD', 'HLF')) THEN 'PRESENT'
+                    ELSE 'ABSENT'
+                END
+        END AS AtnCategory
+    FROM DailyEmp DE
+    LEFT JOIN Employee_AtnStatus EAS WITH (NOLOCK) ON EAS.Status = DE.status
+)
 SELECT 
-    COUNT(CASE WHEN UPPER(LTRIM(RTRIM(A.flag))) = 'A' THEN 1 END) AS totalRangeAbsent,
-    COUNT(DISTINCT CASE WHEN UPPER(LTRIM(RTRIM(A.flag))) = 'A' THEN A.Emp_Code END) AS uniqueRangeAbsent,
-    COUNT(CASE WHEN UPPER(LTRIM(RTRIM(A.flag))) = 'P' THEN 1 END) AS totalRangePresent,
-    COUNT(DISTINCT CASE WHEN UPPER(LTRIM(RTRIM(A.flag))) = 'P' THEN A.Emp_Code END) AS uniqueRangePresent
-FROM attendancetable A WITH (NOLOCK)
-INNER JOIN EMPLOYEEMASTER EM WITH (NOLOCK) ON A.Emp_Code = EM.EMPCODE
-WHERE (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')
-  AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
-  AND CAST(A.dateoffice AS DATE) >= :startDate
-  AND CAST(A.dateoffice AS DATE) <= :endDate
-  ${locFilter}
-  ${shiftFilter}
+    COUNT(CASE WHEN AtnCategory = 'ABSENT' THEN 1 END) AS totalRangeAbsent,
+    COUNT(DISTINCT CASE WHEN AtnCategory = 'ABSENT' THEN EMPCODE END) AS uniqueRangeAbsent,
+    COUNT(CASE WHEN AtnCategory = 'PRESENT' THEN 1 END) AS totalRangePresent,
+    COUNT(DISTINCT CASE WHEN AtnCategory = 'PRESENT' THEN EMPCODE END) AS uniqueRangePresent
+FROM EmployeeDailyStatus;
 `;
         const todaySummaryQuery = `
+;WITH DailyEmp AS (
+    SELECT 
+        atn.emp_code,
+        LTRIM(RTRIM(MAX(atn.status))) AS status,
+        LTRIM(RTRIM(MAX(atn.flag))) AS flag,
+        MIN(atn.in1) AS in1,
+        MAX(atn.shiftstarttime) AS shiftstarttime,
+        MAX(ISNULL(atn.latearrival, 0)) AS latearrival
+    FROM attendancetable atn WITH (NOLOCK)
+    JOIN employeemaster EM WITH (NOLOCK) ON EM.empcode = atn.emp_code
+    JOIN Employee_AtnStatus eas WITH (NOLOCK) ON eas.Status = atn.Status
+    WHERE atn.dateoffice >= :selectedDate 
+      AND atn.dateoffice < DATEADD(DAY, 1, :selectedDate)
+      AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
+      AND (EM.CURRENTJOINDATE IS NULL OR EM.CURRENTJOINDATE = '' OR CAST(EM.CURRENTJOINDATE AS DATE) <= CAST(atn.dateoffice AS DATE))
+      ${leftEmpDateFilter}
+      ${locFilter}
+      ${deptFilter}
+      ${shiftFilter}
+    GROUP BY atn.emp_code
+)
 SELECT 
-    COUNT(DISTINCT CASE WHEN UPPER(LTRIM(RTRIM(A.flag))) = 'P' THEN A.Emp_Code END) AS todayPresent,
-    COUNT(DISTINCT CASE WHEN UPPER(LTRIM(RTRIM(A.flag))) = 'A' THEN A.Emp_Code END) AS todayAbsent,
-    COUNT(DISTINCT CASE WHEN UPPER(LTRIM(RTRIM(A.status))) = 'WO' OR UPPER(LTRIM(RTRIM(A.flag))) = 'WO' THEN A.Emp_Code END) AS todayWO
-FROM attendancetable A WITH (NOLOCK)
-INNER JOIN EMPLOYEEMASTER EM WITH (NOLOCK) ON A.Emp_Code = EM.EMPCODE
-WHERE (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')
-  AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
-  AND A.dateoffice >= :selectedDate AND A.dateoffice < DATEADD(DAY, 1, :selectedDate)
-  ${locFilter}
-  ${shiftFilter}
+    COUNT(DE.emp_code) AS todayTotal,
+    COUNT(CASE 
+        WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN NULL
+        WHEN CAST(:selectedDate AS DATE) >= CAST(GETDATE() AS DATE) THEN
+            CASE 
+                WHEN (DE.flag = 'WO' OR DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN NULL
+                WHEN (DE.flag = 'P' OR (DE.flag <> 'A' AND DE.flag IS NOT NULL AND DE.flag <> '' AND DE.flag <> 'WO')) THEN 1 
+                ELSE NULL 
+            END
+        ELSE
+            CASE 
+                WHEN (DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN NULL
+                WHEN (EAS.Present = 1 OR EAS.HalfDay = 1 OR EAS.Relaxation = 1 OR ISNULL(EAS.Value, 0) > 0 
+                      OR DE.status IN ('P', 'EG', 'DEV', 'MP', 'LP', 'TO', 'HP', 'WOP', 'POW', 'P1F', 'P2F', 'PHD', 'HLF')) THEN 1 
+                ELSE NULL 
+            END
+    END) AS todayPresent,
+    COUNT(CASE 
+        WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN 1
+    END) AS todayLeave,
+    COUNT(CASE 
+        WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN NULL
+        WHEN CAST(:selectedDate AS DATE) >= CAST(GETDATE() AS DATE) THEN
+            CASE WHEN (DE.flag = 'WO' OR DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN 1 ELSE NULL END
+        ELSE
+            CASE WHEN (DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN 1 ELSE NULL END
+    END) AS todayWO,
+    COUNT(CASE 
+        WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN NULL
+        WHEN CAST(:selectedDate AS DATE) >= CAST(GETDATE() AS DATE) THEN
+            CASE 
+                WHEN (DE.flag = 'WO' OR DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN NULL
+                WHEN (DE.flag = 'P' OR (DE.flag <> 'A' AND DE.flag IS NOT NULL AND DE.flag <> '' AND DE.flag <> 'WO')) THEN NULL 
+                ELSE 1 
+            END
+        ELSE
+            CASE 
+                WHEN (DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN NULL
+                WHEN (EAS.Present = 1 OR EAS.HalfDay = 1 OR EAS.Relaxation = 1 OR ISNULL(EAS.Value, 0) > 0 
+                      OR DE.status IN ('P', 'EG', 'DEV', 'MP', 'LP', 'TO', 'HP', 'WOP', 'POW', 'P1F', 'P2F', 'PHD', 'HLF')) THEN NULL 
+                ELSE 1 
+            END
+    END) AS todayAbsent,
+    COUNT(CASE 
+        WHEN (
+            (CAST(:selectedDate AS DATE) >= CAST(GETDATE() AS DATE) AND (DE.flag = 'P' OR (DE.flag <> 'A' AND DE.flag IS NOT NULL AND DE.flag <> '' AND DE.flag <> 'WO')))
+            OR
+            (CAST(:selectedDate AS DATE) < CAST(GETDATE() AS DATE) AND (EAS.Present = 1 OR EAS.HalfDay = 1 OR EAS.Relaxation = 1 OR ISNULL(EAS.Value, 0) > 0 
+                  OR DE.status IN ('P', 'EG', 'DEV', 'MP', 'LP', 'TO', 'HP', 'WOP', 'POW', 'P1F', 'P2F', 'PHD', 'HLF')))
+        )
+         AND DE.in1 IS NOT NULL
+         AND (
+             ISNULL(DE.latearrival, 0) > 0
+             OR (ISNULL(DE.shiftstarttime, 0) > 0 AND CAST(DE.in1 AS TIME) > CAST(DATEADD(MINUTE, FLOOR(DE.shiftstarttime) * 60 + ROUND((DE.shiftstarttime - FLOOR(DE.shiftstarttime)) * 100, 0), CAST('00:00:00' AS DATETIME)) AS TIME))
+             OR (ISNULL(DE.shiftstarttime, 0) = 0 AND CAST(DE.in1 AS TIME) > '09:30:00')
+         ) THEN 1
+    END) AS todayLate
+FROM DailyEmp DE
+LEFT JOIN Employee_AtnStatus EAS WITH (NOLOCK) ON EAS.Status = DE.status;
 `;
         const [rangeSummary] = await sequelize.query(rangeSummaryQuery, { replacements: { startDate, endDate } });
         const [todaySummary] = await sequelize.query(todaySummaryQuery, { replacements: { selectedDate: date } });
@@ -592,6 +778,9 @@ WHERE (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')
             todayPresent: todaySummary[0]?.todayPresent || 0,
             todayAbsent: todaySummary[0]?.todayAbsent || 0,
             todayWO: todaySummary[0]?.todayWO || 0,
+            todayLeave: todaySummary[0]?.todayLeave || 0,
+            todayLate: todaySummary[0]?.todayLate || 0,
+            todayTotal: todaySummary[0]?.todayTotal || 0,
             totalRangeAbsent: rangeSummary[0]?.totalRangeAbsent || 0,
             uniqueRangeAbsent: rangeSummary[0]?.uniqueRangeAbsent || 0,
             totalRangePresent: rangeSummary[0]?.totalRangePresent || 0,
@@ -664,13 +853,7 @@ exports.getAttendanceStatusDashboard = async function (req, res) {
         if (channel) employeeWhere += `AND EM.CHANNEL IN (${channel})\n`;
         if (Cluster) employeeWhere += `AND EM.CLUSTER IN (${Cluster})\n`;
         if (location) {
-            const locArr = Array.isArray(location)
-                ? location
-                : String(location).split(",").map((s) => s.trim()).filter(Boolean);
-            if (locArr.length > 0) {
-                const lList = locArr.map((x) => `'${String(x).replace(/'/g, "''")}'`).join(",");
-                employeeWhere += `AND EM.LOCATION IN (${lList})\n`;
-            }
+            employeeWhere += `${buildLocationFilter(location, "EM")}\n`;
         }
         if (section) employeeWhere += `AND EM.SECTION IN (${section})\n`;
         if (department) employeeWhere += `AND EM.DIVISION IN (${department})\n`;
@@ -689,28 +872,24 @@ exports.getAttendanceStatusDashboard = async function (req, res) {
 AND (
 EM.LASTWOR_DATE IS NULL
 OR EM.LASTWOR_DATE = ''
-OR EM.LASTWOR_DATE > @SelectedDate
+OR CAST(EM.LASTWOR_DATE AS DATE) >= :selectedDate
 )
+AND (EM.CURRENTJOINDATE IS NULL OR EM.CURRENTJOINDATE = '' OR CAST(EM.CURRENTJOINDATE AS DATE) <= :selectedDate)
 AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
 `;
         } else {
             employeeWhere += `
-AND (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')
+AND (
+EM.LASTWOR_DATE IS NULL
+OR EM.LASTWOR_DATE = ''
+)
+AND (EM.CURRENTJOINDATE IS NULL OR EM.CURRENTJOINDATE = '' OR CAST(EM.CURRENTJOINDATE AS DATE) <= :selectedDate)
 AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
 `;
         }
 
-        let attendanceLocationFilter = "";
         const locInput = data.Loc_code || data.login_loc || data.loc_code;
-        if (locInput) {
-            const locArray = Array.isArray(locInput)
-                ? locInput
-                : String(locInput).split(",").map(s => s.trim()).filter(Boolean);
-            if (locArray.length > 0) {
-                const locList = locArray.map((x) => `'${String(x).replace(/'/g, "''")}'`).join(",");
-                attendanceLocationFilter = `\nAND EM.LOCATION IN (${locList})\n`;
-            }
-        }
+        const attendanceLocationFilter = buildLocationFilter(locInput, "EM");
 
         if (data.dept_code) {
             employeeWhere += `\nAND EM.DIVISION = '${String(data.dept_code).replace(/'/g, "''")}'\n`;
@@ -723,59 +902,24 @@ AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
 
         const query = `
 DECLARE @SelectedDate DATE = :selectedDate;
-;WITH AT_DEDUP AS (
-    SELECT
-        A.Emp_Code,
-        A.dateoffice,
-        A.mipunch_reason,
-        A.flag,
-        A.status,
-        A.IN1,
-        A.IN2,
-        A.OUT1,
-        A.SHIFTSTARTTIME,
-        A.PRESENTVALUE,
-        A.ABSENTVALUE,
-        A.WO_VALUE,
-        M.Assessable_Column,
-        M.Misc_Name AS LEAVE_NAME,
-        ROW_NUMBER() OVER (
-            PARTITION BY A.Emp_Code, CAST(A.dateoffice AS DATE)
-            ORDER BY
-                CASE WHEN ISNULL(M.Assessable_Column, 0) >= 1 THEN 0 ELSE 1 END,
-                CASE WHEN A.IN1 IS NOT NULL THEN 0 ELSE 1 END,
-                CASE WHEN UPPER(LTRIM(RTRIM(ISNULL(A.flag, '')))) = 'P' OR UPPER(LTRIM(RTRIM(ISNULL(A.status, '')))) = 'P' THEN 0 ELSE 1 END,
-                A.dateoffice DESC
-        ) AS rn
-    FROM attendancetable A WITH (NOLOCK)
-    LEFT JOIN Misc_Mst M WITH (NOLOCK)
-        ON A.mipunch_reason = M.Misc_Code
-       AND M.Misc_Type = 92
-       AND (ISNULL(M.Export_Type, 0) < 3)
-    WHERE A.dateoffice >= @SelectedDate AND A.dateoffice < DATEADD(DAY, 1, @SelectedDate)
-),
-EMP_DEDUP AS (
-    SELECT
-        EM.EMPCODE,
-        EM.TITLE,
-        EM.EMPFIRSTNAME,
-        EM.EMPLASTNAME,
-        EM.SAL_REGION,
-        EM.CHANNEL,
-        EM.CLUSTER,
-        EM.LOCATION,
-        EM.SECTION,
-        EM.DIVISION,
-        EM.EMPLOYEEDESIGNATION,
-        ROW_NUMBER() OVER (
-            PARTITION BY EM.EMPCODE 
-            ORDER BY 
-                CASE WHEN EM.Export_Type < 3 OR EM.Export_Type IS NULL THEN 0 ELSE 1 END,
-                EM.CURRENTJOINDATE DESC
-        ) AS emp_rn
-    FROM EMPLOYEEMASTER EM WITH (NOLOCK)
-    WHERE ${employeeWhere}
+;WITH DailyEmp AS (
+    SELECT 
+        atn.emp_code,
+        LTRIM(RTRIM(MAX(atn.status))) AS status,
+        LTRIM(RTRIM(MAX(atn.flag))) AS flag,
+        MIN(atn.in1) AS in1,
+        MIN(atn.in2) AS in2,
+        MAX(atn.out1) AS out1,
+        MAX(atn.shiftstarttime) AS shiftstarttime,
+        MAX(ISNULL(atn.latearrival, 0)) AS latearrival
+    FROM attendancetable atn WITH (NOLOCK)
+    JOIN employeemaster EM WITH (NOLOCK) ON EM.empcode = atn.emp_code
+    JOIN Employee_AtnStatus eas WITH (NOLOCK) ON eas.Status = atn.Status
+    WHERE atn.dateoffice >= @SelectedDate 
+      AND atn.dateoffice < DATEADD(DAY, 1, @SelectedDate)
+      AND ${employeeWhere}
       ${attendanceLocationFilter}
+    GROUP BY atn.emp_code
 ),
 EmployeeData AS
 (
@@ -808,56 +952,91 @@ EmployeeData AS
             AND ISNULL(EXPORT_TYPE, 0) < 3
         ) AS DEPARTMENT_NAME,
         EM.EMPLOYEEDESIGNATION,
-        AT.DATEOFFICE,
-        AT.STATUS,
-        AT.FLAG,
-        AT.IN1,
-        AT.IN2,
-        AT.OUT1,
-        AT.SHIFTSTARTTIME,
-        AT.PRESENTVALUE,
-        AT.ABSENTVALUE,
-        AT.WO_VALUE,
-        AT.Assessable_Column,
-        AT.LEAVE_NAME,
+        @SelectedDate AS DATEOFFICE,
+        DE.STATUS,
+        DE.FLAG,
+        DE.IN1,
+        DE.IN2,
+        DE.OUT1,
+        DE.SHIFTSTARTTIME,
+        DE.latearrival,
+        EAS.Present AS EAS_Present,
+        EAS.HalfDay AS EAS_HalfDay,
+        EAS.Relaxation AS EAS_Relaxation,
+        EAS.WeekOff AS EAS_WeekOff,
+        EAS.Leave AS EAS_Leave,
+        EAS.Value AS EAS_Value,
         DATEADD(
             MINUTE,
             (
-                FLOOR(ISNULL(AT.SHIFTSTARTTIME, 0)) * 60
+                FLOOR(ISNULL(DE.SHIFTSTARTTIME, 0)) * 60
                 +
                 ROUND(
                     (
-                        ISNULL(AT.SHIFTSTARTTIME, 0)
+                        ISNULL(DE.SHIFTSTARTTIME, 0)
                         -
-                        FLOOR(ISNULL(AT.SHIFTSTARTTIME, 0))
+                        FLOOR(ISNULL(DE.SHIFTSTARTTIME, 0))
                     ) * 100,
                     0
                 )
             ),
             CAST(@SelectedDate AS DATETIME)
         ) AS ShiftStartDateTime
-    FROM EMP_DEDUP EM
-    INNER JOIN AT_DEDUP AT
-        ON LTRIM(RTRIM(CONVERT(varchar(50), AT.Emp_Code))) = LTRIM(RTRIM(CONVERT(varchar(50), EM.EMPCODE)))
-       AND AT.rn = 1
-    WHERE EM.emp_rn = 1
+    FROM DailyEmp DE
+    INNER JOIN EMPLOYEEMASTER EM WITH (NOLOCK) ON EM.EMPCODE = DE.emp_code
+    LEFT JOIN Employee_AtnStatus EAS WITH (NOLOCK) ON EAS.Status = DE.STATUS
 ),
 StatusData AS
 (
     SELECT
         *,
         CASE
-            WHEN UPPER(LTRIM(RTRIM(ISNULL(STATUS, '')))) = 'WO' OR UPPER(LTRIM(RTRIM(ISNULL(FLAG, '')))) = 'WO' THEN 'WEEKLY OFF'
-            WHEN ISNULL(Assessable_Column, 0) >= 1 THEN 'LEAVE'
-            WHEN UPPER(LTRIM(RTRIM(ISNULL(FLAG, '')))) = 'P' OR UPPER(LTRIM(RTRIM(ISNULL(STATUS, '')))) = 'P' THEN
+            WHEN (EAS_Leave = 1 OR STATUS IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN 'LEAVE'
+            WHEN @SelectedDate >= CAST(GETDATE() AS DATE) THEN
                 CASE
-                    WHEN IN1 IS NOT NULL AND CAST(IN1 AS TIME) < CAST(ShiftStartDateTime AS TIME) THEN 'EARLY'
-                    WHEN IN1 IS NOT NULL AND CAST(IN1 AS TIME) = CAST(ShiftStartDateTime AS TIME) THEN 'ONTIME'
-                    WHEN IN1 IS NOT NULL AND CAST(IN1 AS TIME) > CAST(ShiftStartDateTime AS TIME) THEN 'LATE'
-                    ELSE 'PRESENT'
+                    WHEN (FLAG = 'WO' OR STATUS = 'WO' OR (EAS_WeekOff = 1 AND STATUS NOT IN ('WOP', 'POW', 'HP'))) THEN 'WEEKLY OFF'
+                    WHEN (FLAG = 'P' OR (FLAG <> 'A' AND FLAG IS NOT NULL AND FLAG <> '' AND FLAG <> 'WO')) THEN
+                        CASE
+                            WHEN IN1 IS NOT NULL AND (
+                                ISNULL(latearrival, 0) > 0
+                                OR
+                                (ISNULL(SHIFTSTARTTIME, 0) > 0 AND CAST(IN1 AS TIME) > CAST(ShiftStartDateTime AS TIME))
+                                OR
+                                (ISNULL(SHIFTSTARTTIME, 0) = 0 AND CAST(IN1 AS TIME) > '09:30:00')
+                            ) THEN 'LATE'
+                            WHEN IN1 IS NOT NULL AND (
+                                (ISNULL(SHIFTSTARTTIME, 0) > 0 AND CAST(IN1 AS TIME) < CAST(ShiftStartDateTime AS TIME))
+                                OR
+                                (ISNULL(SHIFTSTARTTIME, 0) = 0 AND CAST(IN1 AS TIME) < '09:30:00')
+                            ) THEN 'EARLY'
+                            WHEN IN1 IS NOT NULL THEN 'ONTIME'
+                            ELSE 'PRESENT'
+                        END
+                    ELSE 'ABSENT'
                 END
-            WHEN UPPER(LTRIM(RTRIM(ISNULL(FLAG, '')))) = 'A' THEN 'ABSENT'
-            ELSE 'OTHER'
+            ELSE
+                CASE
+                    WHEN (STATUS = 'WO' OR (EAS_WeekOff = 1 AND STATUS NOT IN ('WOP', 'POW', 'HP'))) THEN 'WEEKLY OFF'
+                    WHEN (EAS_Present = 1 OR EAS_HalfDay = 1 OR EAS_Relaxation = 1 OR ISNULL(EAS_Value, 0) > 0 
+                          OR STATUS IN ('P', 'EG', 'DEV', 'MP', 'LP', 'TO', 'HP', 'WOP', 'POW', 'P1F', 'P2F', 'PHD', 'HLF')) THEN
+                        CASE
+                            WHEN IN1 IS NOT NULL AND (
+                                ISNULL(latearrival, 0) > 0
+                                OR
+                                (ISNULL(SHIFTSTARTTIME, 0) > 0 AND CAST(IN1 AS TIME) > CAST(ShiftStartDateTime AS TIME))
+                                OR
+                                (ISNULL(SHIFTSTARTTIME, 0) = 0 AND CAST(IN1 AS TIME) > '09:30:00')
+                            ) THEN 'LATE'
+                            WHEN IN1 IS NOT NULL AND (
+                                (ISNULL(SHIFTSTARTTIME, 0) > 0 AND CAST(IN1 AS TIME) < CAST(ShiftStartDateTime AS TIME))
+                                OR
+                                (ISNULL(SHIFTSTARTTIME, 0) = 0 AND CAST(IN1 AS TIME) < '09:30:00')
+                            ) THEN 'EARLY'
+                            WHEN IN1 IS NOT NULL THEN 'ONTIME'
+                            ELSE 'PRESENT'
+                        END
+                    ELSE 'ABSENT'
+                END
         END AS AttendanceStatus
     FROM EmployeeData
 )
@@ -881,7 +1060,7 @@ SELECT
     SHIFTSTARTTIME,
     ShiftStartDateTime,
     AttendanceStatus,
-    LEAVE_NAME
+    NULL AS LEAVE_NAME
 FROM StatusData
 ORDER BY
     DIVISION,
@@ -892,7 +1071,8 @@ ORDER BY
 
         const summary = {
             total: rows.length,
-            ontime: rows.filter((x) => x.AttendanceStatus === "ONTIME").length,
+            present: rows.filter((x) => ["ONTIME", "EARLY", "LATE", "PRESENT"].includes(x.AttendanceStatus)).length,
+            ontime: rows.filter((x) => x.AttendanceStatus === "ONTIME" || x.AttendanceStatus === "PRESENT").length,
             early: rows.filter((x) => x.AttendanceStatus === "EARLY").length,
             late: rows.filter((x) => x.AttendanceStatus === "LATE").length,
             absent: rows.filter((x) => x.AttendanceStatus === "ABSENT").length,
@@ -999,16 +1179,7 @@ exports.getTodayAttendanceSummary = async (req, res) => {
         const { selectedDate = new Date().toISOString().split("T")[0], Loc_code, login_loc, loc_code } = req.body;
 
         const branchInput = Loc_code || login_loc || loc_code;
-        let locationFilter = "";
-        if (branchInput) {
-            const locArray = Array.isArray(branchInput)
-                ? branchInput
-                : String(branchInput).split(",").map(s => s.trim()).filter(Boolean);
-            if (locArray.length > 0) {
-                const locValues = locArray.map(l => `'${String(l).replace(/'/g, "''")}'`).join(",");
-                locationFilter = `AND EM.LOCATION IN (${locValues})`;
-            }
-        }
+        const locationFilter = buildLocationFilter(branchInput, "EM");
 
         const shiftVal = req.body.shift || req.body.shiftstarttime;
         let shiftFilter = "";
@@ -1016,22 +1187,97 @@ exports.getTodayAttendanceSummary = async (req, res) => {
             shiftFilter = `AND EM.EMP_SHIFT = '${String(shiftVal).replace(/'/g, "''")}'`;
         }
 
+        const LeftEmp = req.body.LeftEmp;
+        const leftEmpFilter = (LeftEmp == 1)
+            ? "AND (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '' OR CAST(EM.LASTWOR_DATE AS DATE) >= @SelectedDate)"
+            : "AND (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')";
+
         const query = `
+DECLARE @SelectedDate DATE = :selectedDate;
+;WITH DailyEmp AS (
+    SELECT 
+        atn.emp_code,
+        LTRIM(RTRIM(MAX(atn.status))) AS status,
+        LTRIM(RTRIM(MAX(atn.flag))) AS flag,
+        MIN(atn.in1) AS in1,
+        MAX(atn.shiftstarttime) AS shiftstarttime,
+        MAX(ISNULL(atn.latearrival, 0)) AS latearrival
+    FROM attendancetable atn WITH (NOLOCK)
+    JOIN employeemaster EM WITH (NOLOCK) ON EM.empcode = atn.emp_code
+    JOIN Employee_AtnStatus eas WITH (NOLOCK) ON eas.Status = atn.Status
+    WHERE atn.dateoffice >= @SelectedDate 
+      AND atn.dateoffice < DATEADD(DAY, 1, @SelectedDate)
+      AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
+      AND (EM.CURRENTJOINDATE IS NULL OR EM.CURRENTJOINDATE = '' OR CAST(EM.CURRENTJOINDATE AS DATE) <= CAST(atn.dateoffice AS DATE))
+      ${leftEmpFilter}
+      ${locationFilter}
+      ${shiftFilter}
+    GROUP BY atn.emp_code
+)
 SELECT 
-    COUNT(DISTINCT CASE WHEN UPPER(LTRIM(RTRIM(A.flag))) = 'A' THEN A.Emp_Code END) AS todayAbsent,
-    COUNT(DISTINCT CASE WHEN UPPER(LTRIM(RTRIM(A.flag))) = 'P' THEN A.Emp_Code END) AS todayPresent,
-    COUNT(DISTINCT CASE WHEN UPPER(LTRIM(RTRIM(A.status))) = 'WO' OR UPPER(LTRIM(RTRIM(A.flag))) = 'WO' THEN A.Emp_Code END) AS todayWO
-FROM attendancetable A WITH (NOLOCK)
-INNER JOIN EMPLOYEEMASTER EM WITH (NOLOCK) ON A.Emp_Code = EM.EMPCODE
-WHERE (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')
-  AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
-  AND A.dateoffice >= :selectedDate AND A.dateoffice < DATEADD(DAY, 1, :selectedDate)
-  ${locationFilter}
-  ${shiftFilter}
+    COUNT(DE.emp_code) AS todayTotal,
+    COUNT(CASE 
+        WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN NULL
+        WHEN @SelectedDate >= CAST(GETDATE() AS DATE) THEN
+            CASE 
+                WHEN (DE.flag = 'WO' OR DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN NULL
+                WHEN (DE.flag = 'P' OR (DE.flag <> 'A' AND DE.flag IS NOT NULL AND DE.flag <> '' AND DE.flag <> 'WO')) THEN 1 
+                ELSE NULL 
+            END
+        ELSE
+            CASE 
+                WHEN (DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN NULL
+                WHEN (EAS.Present = 1 OR EAS.HalfDay = 1 OR EAS.Relaxation = 1 OR ISNULL(EAS.Value, 0) > 0 
+                      OR DE.status IN ('P', 'EG', 'DEV', 'MP', 'LP', 'TO', 'HP', 'WOP', 'POW', 'P1F', 'P2F', 'PHD', 'HLF')) THEN 1 
+                ELSE NULL 
+            END
+    END) AS todayPresent,
+    COUNT(CASE 
+        WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN 1
+    END) AS todayLeave,
+    COUNT(CASE 
+        WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN NULL
+        WHEN @SelectedDate >= CAST(GETDATE() AS DATE) THEN
+            CASE WHEN (DE.flag = 'WO' OR DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN 1 ELSE NULL END
+        ELSE
+            CASE WHEN (DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN 1 ELSE NULL END
+    END) AS todayWO,
+    COUNT(CASE 
+        WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN NULL
+        WHEN @SelectedDate >= CAST(GETDATE() AS DATE) THEN
+            CASE 
+                WHEN (DE.flag = 'WO' OR DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN NULL
+                WHEN (DE.flag = 'P' OR (DE.flag <> 'A' AND DE.flag IS NOT NULL AND DE.flag <> '' AND DE.flag <> 'WO')) THEN NULL 
+                ELSE 1 
+            END
+        ELSE
+            CASE 
+                WHEN (DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN NULL
+                WHEN (EAS.Present = 1 OR EAS.HalfDay = 1 OR EAS.Relaxation = 1 OR ISNULL(EAS.Value, 0) > 0 
+                      OR DE.status IN ('P', 'EG', 'DEV', 'MP', 'LP', 'TO', 'HP', 'WOP', 'POW', 'P1F', 'P2F', 'PHD', 'HLF')) THEN NULL 
+                ELSE 1 
+            END
+    END) AS todayAbsent,
+    COUNT(CASE 
+        WHEN (
+            (@SelectedDate >= CAST(GETDATE() AS DATE) AND (DE.flag = 'P' OR (DE.flag <> 'A' AND DE.flag IS NOT NULL AND DE.flag <> '' AND DE.flag <> 'WO')))
+            OR
+            (@SelectedDate < CAST(GETDATE() AS DATE) AND (EAS.Present = 1 OR EAS.HalfDay = 1 OR EAS.Relaxation = 1 OR ISNULL(EAS.Value, 0) > 0 
+                  OR DE.status IN ('P', 'EG', 'DEV', 'MP', 'LP', 'TO', 'HP', 'WOP', 'POW', 'P1F', 'P2F', 'PHD', 'HLF')))
+        )
+         AND DE.in1 IS NOT NULL
+         AND (
+             ISNULL(DE.latearrival, 0) > 0
+             OR (ISNULL(DE.shiftstarttime, 0) > 0 AND CAST(DE.in1 AS TIME) > CAST(DATEADD(MINUTE, FLOOR(DE.shiftstarttime) * 60 + ROUND((DE.shiftstarttime - FLOOR(DE.shiftstarttime)) * 100, 0), CAST('00:00:00' AS DATETIME)) AS TIME))
+             OR (ISNULL(DE.shiftstarttime, 0) = 0 AND CAST(DE.in1 AS TIME) > '09:30:00')
+         ) THEN 1
+    END) AS todayLate
+FROM DailyEmp DE
+LEFT JOIN Employee_AtnStatus EAS WITH (NOLOCK) ON EAS.Status = DE.status;
 `;
 
         const [results] = await sequelize.query(query, { replacements: { selectedDate } });
-        const summary = results[0] || { todayAbsent: 0, todayPresent: 0, todayWO: 0 };
+        const summary = results[0] || { todayAbsent: 0, todayPresent: 0, todayWO: 0, todayLeave: 0, todayLate: 0, todayTotal: 0 };
 
         return res.status(200).json({
             success: true,
@@ -1039,6 +1285,9 @@ WHERE (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')
                 todayAbsent: Number(summary.todayAbsent || 0),
                 todayPresent: Number(summary.todayPresent || 0),
                 todayWO: Number(summary.todayWO || 0),
+                todayLeave: Number(summary.todayLeave || 0),
+                todayLate: Number(summary.todayLate || 0),
+                todayTotal: Number(summary.todayTotal || 0),
                 selectedDate
             }
         });
@@ -1066,9 +1315,9 @@ exports.getSalaryCardsSummary = async (req, res) => {
             const locArray = Array.isArray(branchInput)
                 ? branchInput
                 : String(branchInput).split(",").map(s => s.trim()).filter(Boolean);
-            const locInts = locArray.map(l => parseInt(l, 10)).filter(n => !isNaN(n));
-            if (locInts.length > 0) {
-                locFilter = `AND E.Loc_code IN (${locInts.join(",")})`;
+            if (locArray.length > 0) {
+                const locValues = locArray.map(l => `'${String(l).replace(/'/g, "''")}'`).join(",");
+                locFilter = `AND (E.Loc_code IN (${locValues}) OR E.LOCATION IN (${locValues}))`;
             }
         }
 
@@ -1097,15 +1346,9 @@ exports.getSalaryCardsSummary = async (req, res) => {
         targetMonth = parseInt(targetMonth, 10);
         targetYear = parseInt(targetYear, 10);
 
-        const monthStart = `${targetYear}-${String(targetMonth).padStart(2, '0')}-01`;
-        const nextM = targetMonth === 12 ? 1 : targetMonth + 1;
-        const nextY = targetMonth === 12 ? targetYear + 1 : targetYear;
-        const nextMonthStart = `${nextY}-${String(nextM).padStart(2, '0')}-01`;
-
         // Previous month calculation
         const prevM = targetMonth === 1 ? 12 : targetMonth - 1;
         const prevY = targetMonth === 1 ? targetYear - 1 : targetYear;
-        const prevMonthStart = `${prevY}-${String(prevM).padStart(2, '0')}-01`;
 
         const query = `
 SELECT
@@ -1119,21 +1362,15 @@ INNER JOIN EMPLOYEEMASTER E WITH (NOLOCK)
     ON E.EMPCODE = S.Emp_Code
 WHERE S.SalMnth = :month
   AND S.salyear = :year
-  AND (
-        E.LASTWOR_DATE IS NULL
-        OR (
-            E.LASTWOR_DATE >= :monthStart
-            AND E.LASTWOR_DATE < :nextMonthStart
-        )
-      )
+  AND (E.Export_Type < 3 OR E.Export_Type IS NULL)
   ${locFilter}
 `;
 
         const [currRows] = await sequelize.query(query, {
-            replacements: { month: targetMonth, year: targetYear, monthStart, nextMonthStart }
+            replacements: { month: targetMonth, year: targetYear }
         });
         const [prevRows] = await sequelize.query(query, {
-            replacements: { month: prevM, year: prevY, monthStart: prevMonthStart, nextMonthStart: monthStart }
+            replacements: { month: prevM, year: prevY }
         });
 
         const curr = currRows[0] || {};
@@ -1204,9 +1441,9 @@ exports.getCeoSalaryDashboard = async (req, res) => {
             const locArray = Array.isArray(branchInput)
                 ? branchInput
                 : String(branchInput).split(',').map(s => s.trim()).filter(Boolean);
-            const locInts = locArray.map(l => parseInt(l, 10)).filter(n => !isNaN(n));
-            if (locInts.length > 0) {
-                loginLocFilter = `AND EM.Loc_code IN (${locInts.join(",")})`;
+            if (locArray.length > 0) {
+                const locValues = locArray.map(l => `'${String(l).replace(/'/g, "''")}'`).join(",");
+                loginLocFilter = `AND (EM.Loc_code IN (${locValues}) OR EM.LOCATION IN (${locValues}))`;
             }
         }
 
@@ -1248,11 +1485,7 @@ exports.getCeoSalaryDashboard = async (req, res) => {
         }
 
         const periodConds = periods.map(p => {
-            const mStr = String(p.month).padStart(2, '0');
-            const nextM = p.month === 12 ? 1 : p.month + 1;
-            const nextY = p.month === 12 ? p.year + 1 : p.year;
-            const nextMStr = String(nextM).padStart(2, '0');
-            return `(S.salyear = ${p.year} AND S.SalMnth = ${p.month} AND (EM.LASTWOR_DATE IS NULL OR (EM.LASTWOR_DATE >= '${p.year}-${mStr}-01' AND EM.LASTWOR_DATE < '${nextY}-${nextMStr}-01')))`;
+            return `(S.salyear = ${p.year} AND S.SalMnth = ${p.month})`;
         }).join(' OR\n   ');
 
         const [groupedRows] = await sequelize.query(`
@@ -1268,6 +1501,7 @@ exports.getCeoSalaryDashboard = async (req, res) => {
             INNER JOIN EMPLOYEEMASTER EM WITH (NOLOCK)
                 ON EM.EMPCODE = S.Emp_Code
             WHERE (${periodConds})
+              AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
             ${loginLocFilter}
             ${deptFilter}
             GROUP BY S.salyear, S.SalMnth
@@ -1316,11 +1550,6 @@ exports.getCeoSalaryDashboard = async (req, res) => {
         const netDiffPct = prevNet > 0 ? (((netPay - prevNet) / prevNet) * 100).toFixed(1) : "0.0";
         const prevLabel = monthShortNames[prevM] || `M${prevM}`;
 
-        const endMonthStart = `${endYear}-${String(endMonth).padStart(2, '0')}-01`;
-        const endNextM = endMonth === 12 ? 1 : endMonth + 1;
-        const endNextY = endMonth === 12 ? endYear + 1 : endYear;
-        const endNextMonthStart = `${endNextY}-${String(endNextM).padStart(2, '0')}-01`;
-
         const [deptWiseRows] = await sequelize.query(`
             SELECT 
                 ISNULL(M68.Misc_Name, ISNULL(S.Div_Desc, 'Unassigned')) AS Department,
@@ -1333,7 +1562,7 @@ exports.getCeoSalaryDashboard = async (req, res) => {
             LEFT JOIN MISC_MST M68 WITH (NOLOCK) 
                 ON M68.Misc_Type = 68 AND M68.Misc_Code = EM.DIVISION AND ISNULL(M68.Export_Type, 0) < 3
             WHERE S.SalMnth = ${endMonth} AND S.salyear = ${endYear}
-              AND (EM.LASTWOR_DATE IS NULL OR (EM.LASTWOR_DATE >= '${endMonthStart}' AND EM.LASTWOR_DATE < '${endNextMonthStart}'))
+              AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
               ${loginLocFilter}
               ${deptFilter}
             GROUP BY ISNULL(M68.Misc_Name, ISNULL(S.Div_Desc, 'Unassigned'))
@@ -1342,7 +1571,7 @@ exports.getCeoSalaryDashboard = async (req, res) => {
 
         const [locWiseRows] = await sequelize.query(`
             SELECT 
-                ISNULL(M85.Misc_Name, ISNULL(CONVERT(varchar(50), EM.Loc_code), 'Unknown')) AS Location,
+                ISNULL(M85.Misc_Name, ISNULL(CONVERT(varchar(50), EM.LOCATION), ISNULL(CONVERT(varchar(50), EM.Loc_code), 'Unknown'))) AS Location,
                 SUM(ISNULL(S.Gross, 0)) AS TotalSalary,
                 SUM(ISNULL(S.Gross_Earn, 0)) AS TotalGrossEarn,
                 COUNT(DISTINCT S.Emp_Code) AS EmpCount
@@ -1351,13 +1580,13 @@ exports.getCeoSalaryDashboard = async (req, res) => {
                 ON EM.EMPCODE = S.Emp_Code
             LEFT JOIN MISC_MST M85 WITH (NOLOCK) 
                 ON M85.Misc_Type = 85 
-               AND M85.Misc_Code = EM.Loc_code 
+               AND (M85.Misc_Code = EM.LOCATION OR M85.Misc_Code = CONVERT(varchar(50), EM.Loc_code))
                AND ISNULL(M85.Export_Type, 0) < 3
             WHERE S.SalMnth = ${endMonth} AND S.salyear = ${endYear}
-              AND (EM.LASTWOR_DATE IS NULL OR (EM.LASTWOR_DATE >= '${endMonthStart}' AND EM.LASTWOR_DATE < '${endNextMonthStart}'))
+              AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
               ${loginLocFilter}
               ${deptFilter}
-            GROUP BY ISNULL(M85.Misc_Name, ISNULL(CONVERT(varchar(50), EM.Loc_code), 'Unknown'))
+            GROUP BY ISNULL(M85.Misc_Name, ISNULL(CONVERT(varchar(50), EM.LOCATION), ISNULL(CONVERT(varchar(50), EM.Loc_code), 'Unknown')))
             ORDER BY TotalSalary DESC;
         `);
 
@@ -1435,19 +1664,10 @@ exports.getEmployeesByType = async (req, res) => {
         const currentYear = currentDate.getFullYear();
         const currentMonth = currentDate.getMonth() + 1;
         const currentMonthStart = `${currentYear}-${String(currentMonth).padStart(2, '0')}-01`;
-        
-        let locationFilter = "";
+
         const branchInput = login_loc || loc_code || Loc_code;
-        if (branchInput) {
-            const locArray = Array.isArray(branchInput)
-                ? branchInput
-                : String(branchInput).split(',').map(s => s.trim()).filter(Boolean);
-            if (locArray.length > 0) {
-                const locValues = locArray.map(l => `'${String(l).replace(/'/g, "''")}'`).join(",");
-                locationFilter = `AND EM.LOCATION IN (${locValues})`;
-            }
-        }
-    
+        const locationFilter = buildLocationFilter(branchInput, "EM");
+
         let whereClause = "";
         let orderByClause = "EM.EMPCODE ASC";
         let isDesignationList = false;
@@ -1480,114 +1700,189 @@ exports.getEmployeesByType = async (req, res) => {
                 orderByClause = "EM.EMPCODE ASC";
         }
 
-        if (type === 'present') {
+        if (type === 'present' || type === 'absent' || type === 'weekly_off' || type === 'on_leave' || type === 'leave' || type === 'late') {
             const selectedDate = req.body.selectedDate || new Date().toISOString().split("T")[0];
-            const [presentEmployees] = await sequelize.query(`
-SELECT
-    EM.EMPCODE,
-    MAX(LTRIM(RTRIM(CONCAT(EM.EMPFIRSTNAME, ' ', EM.EMPLASTNAME)))) as name,
-    MAX(EM.EMPLOYEEDESIGNATION) as designation,
-    MAX(M68.Misc_Name) as department,
-    CONVERT(VARCHAR(8), MIN(A.IN1), 108) as login_time,
-    CONVERT(VARCHAR(8), MAX(A.OUT1), 108) as logout_time,
-    'PRESENT' as status
-FROM attendancetable A WITH (NOLOCK)
-INNER JOIN EMPLOYEEMASTER EM WITH (NOLOCK) ON A.Emp_Code = EM.EMPCODE
-LEFT JOIN MISC_MST M68 ON M68.Misc_Type = 68 AND M68.Misc_Code = EM.DIVISION AND (ISNULL(M68.Export_Type, 0) < 3)
-WHERE (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')
-  AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
-  AND A.dateoffice >= :selectedDate AND A.dateoffice < DATEADD(DAY, 1, :selectedDate)
-  AND UPPER(LTRIM(RTRIM(A.flag))) = 'P'
-  ${locationFilter}
-GROUP BY EM.EMPCODE
-ORDER BY EM.EMPCODE ASC
-`, { replacements: { selectedDate } });
-            return res.status(200).send({
-                success: true,
-                data: presentEmployees,
-                total: presentEmployees.length,
-                type: 'present'
-            });
-        }
+            const filterClause = type === 'present'
+                ? "WHERE AtnCategory = 'PRESENT'"
+                : type === 'absent'
+                ? "WHERE AtnCategory = 'ABSENT'"
+                : (type === 'weekly_off')
+                ? "WHERE AtnCategory = 'WEEKLY OFF'"
+                : (type === 'on_leave' || type === 'leave')
+                ? "WHERE AtnCategory = 'LEAVE'"
+                : "WHERE AtnCategory = 'PRESENT' AND isLate = 1";
 
-        if (type === 'absent') {
-            const selectedDate = req.body.selectedDate || new Date().toISOString().split("T")[0];
-            const [absentEmployees] = await sequelize.query(`
-SELECT
-    EM.EMPCODE,
-    MAX(LTRIM(RTRIM(CONCAT(EM.EMPFIRSTNAME, ' ', EM.EMPLASTNAME)))) as name,
-    MAX(EM.EMPLOYEEDESIGNATION) as designation,
-    MAX(M68.Misc_Name) as department,
-    'ABSENT' as status
-FROM attendancetable A WITH (NOLOCK)
-INNER JOIN EMPLOYEEMASTER EM WITH (NOLOCK) ON A.Emp_Code = EM.EMPCODE
-LEFT JOIN MISC_MST M68 ON M68.Misc_Type = 68 AND M68.Misc_Code = EM.DIVISION AND (ISNULL(M68.Export_Type, 0) < 3)
-WHERE (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')
-  AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
-  AND A.dateoffice >= :selectedDate AND A.dateoffice < DATEADD(DAY, 1, :selectedDate)
-  AND UPPER(LTRIM(RTRIM(A.flag))) = 'A'
-  ${locationFilter}
-GROUP BY EM.EMPCODE
-ORDER BY EM.EMPCODE ASC
-`, { replacements: { selectedDate } });
-            return res.status(200).send({
-                success: true,
-                data: absentEmployees,
-                total: absentEmployees.length,
-                type: 'absent'
-            });
-        }
+            const statusLabel = type === 'present' ? 'PRESENT' : type === 'absent' ? 'ABSENT' : type === 'weekly_off' ? 'WEEKLY OFF' : (type === 'on_leave' || type === 'leave') ? 'LEAVE' : 'LATE';
 
-        if (type === 'weekly_off') {
-            const selectedDate = req.body.selectedDate || new Date().toISOString().split("T")[0];
-            const [woEmployees] = await sequelize.query(`
-SELECT
-    EM.EMPCODE,
-    MAX(LTRIM(RTRIM(CONCAT(EM.EMPFIRSTNAME, ' ', EM.EMPLASTNAME)))) as name,
-    MAX(EM.EMPLOYEEDESIGNATION) as designation,
-    MAX(M68.Misc_Name) as department,
-    'WEEKLY OFF' as status
-FROM attendancetable A WITH (NOLOCK)
-INNER JOIN EMPLOYEEMASTER EM WITH (NOLOCK) ON A.Emp_Code = EM.EMPCODE
-LEFT JOIN MISC_MST M68 ON M68.Misc_Type = 68 AND M68.Misc_Code = EM.DIVISION AND (ISNULL(M68.Export_Type, 0) < 3)
-WHERE (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')
-  AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
-  AND A.dateoffice >= :selectedDate AND A.dateoffice < DATEADD(DAY, 1, :selectedDate)
-  AND (UPPER(LTRIM(RTRIM(A.status))) = 'WO' OR UPPER(LTRIM(RTRIM(A.flag))) = 'WO')
-  ${locationFilter}
-GROUP BY EM.EMPCODE
-ORDER BY EM.EMPCODE ASC
+            const LeftEmp = req.body.LeftEmp;
+            const leftEmpFilter = (LeftEmp == 1)
+                ? "AND (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '' OR CAST(EM.LASTWOR_DATE AS DATE) >= @SelectedDate)"
+                : "AND (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')";
+
+            const [atnEmployees] = await sequelize.query(`
+DECLARE @SelectedDate DATE = :selectedDate;
+;WITH DailyEmp AS (
+    SELECT 
+        atn.emp_code,
+        MAX(EM.EMPFIRSTNAME) AS EMPFIRSTNAME,
+        MAX(EM.EMPLASTNAME) AS EMPLASTNAME,
+        MAX(EM.EMPLOYEEDESIGNATION) AS EMPLOYEEDESIGNATION,
+        MAX(EM.DIVISION) AS DIVISION,
+        LTRIM(RTRIM(MAX(atn.status))) AS status,
+        LTRIM(RTRIM(MAX(atn.flag))) AS flag,
+        MIN(atn.in1) AS in1,
+        MAX(atn.out1) AS out1,
+        MAX(atn.shiftstarttime) AS shiftstarttime,
+        MAX(ISNULL(atn.latearrival, 0)) AS latearrival
+    FROM attendancetable atn WITH (NOLOCK)
+    JOIN employeemaster EM WITH (NOLOCK) ON EM.empcode = atn.emp_code
+    JOIN Employee_AtnStatus eas WITH (NOLOCK) ON eas.Status = atn.Status
+    WHERE atn.dateoffice >= @SelectedDate 
+      AND atn.dateoffice < DATEADD(DAY, 1, @SelectedDate)
+      AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
+      AND (EM.CURRENTJOINDATE IS NULL OR EM.CURRENTJOINDATE = '' OR CAST(EM.CURRENTJOINDATE AS DATE) <= CAST(atn.dateoffice AS DATE))
+      ${leftEmpFilter}
+      ${locationFilter}
+    GROUP BY atn.emp_code
+),
+EmployeeDailyStatus AS (
+    SELECT 
+        DE.emp_code AS EMPCODE,
+        LTRIM(RTRIM(CONCAT(DE.EMPFIRSTNAME, ' ', DE.EMPLASTNAME))) as name,
+        DE.EMPLOYEEDESIGNATION as designation,
+        M68.Misc_Name as department,
+        CONVERT(VARCHAR(8), DE.in1, 108) as login_time,
+        CONVERT(VARCHAR(8), DE.out1, 108) as logout_time,
+        CASE
+            WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN 'LEAVE'
+            WHEN @SelectedDate >= CAST(GETDATE() AS DATE) THEN
+                CASE
+                    WHEN (DE.flag = 'WO' OR DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN 'WEEKLY OFF'
+                    WHEN (DE.flag = 'P' OR (DE.flag <> 'A' AND DE.flag IS NOT NULL AND DE.flag <> '' AND DE.flag <> 'WO')) THEN 'PRESENT'
+                    ELSE 'ABSENT'
+                END
+            ELSE
+                CASE
+                    WHEN (DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN 'WEEKLY OFF'
+                    WHEN (EAS.Present = 1 OR EAS.HalfDay = 1 OR EAS.Relaxation = 1 OR ISNULL(EAS.Value, 0) > 0 
+                          OR DE.status IN ('P', 'EG', 'DEV', 'MP', 'LP', 'TO', 'HP', 'WOP', 'POW', 'P1F', 'P2F', 'PHD', 'HLF')) THEN 'PRESENT'
+                    ELSE 'ABSENT'
+                END
+        END AS AtnCategory,
+        CASE 
+            WHEN (
+                (@SelectedDate >= CAST(GETDATE() AS DATE) AND (DE.flag = 'P' OR (DE.flag <> 'A' AND DE.flag IS NOT NULL AND DE.flag <> '' AND DE.flag <> 'WO')))
+                OR
+                (@SelectedDate < CAST(GETDATE() AS DATE) AND (EAS.Present = 1 OR EAS.HalfDay = 1 OR EAS.Relaxation = 1 OR ISNULL(EAS.Value, 0) > 0 
+                      OR DE.status IN ('P', 'EG', 'DEV', 'MP', 'LP', 'TO', 'HP', 'WOP', 'POW', 'P1F', 'P2F', 'PHD', 'HLF')))
+            )             AND DE.in1 IS NOT NULL
+             AND (
+                ISNULL(DE.latearrival, 0) > 0
+                OR (ISNULL(DE.shiftstarttime, 0) > 0 AND CAST(DE.in1 AS TIME) > CAST(DATEADD(MINUTE, FLOOR(DE.shiftstarttime) * 60 + ROUND((DE.shiftstarttime - FLOOR(DE.shiftstarttime)) * 100, 0), CAST('00:00:00' AS DATETIME)) AS TIME))
+                OR (ISNULL(DE.shiftstarttime, 0) = 0 AND CAST(DE.in1 AS TIME) > '09:30:00')
+             ) THEN 1 ELSE 0 
+        END AS isLate
+    FROM DailyEmp DE
+    LEFT JOIN Employee_AtnStatus EAS WITH (NOLOCK) ON EAS.Status = DE.status
+    LEFT JOIN MISC_MST M68 WITH (NOLOCK) ON M68.Misc_Type = 68 AND M68.Misc_Code = DE.DIVISION AND (ISNULL(M68.Export_Type, 0) < 3)
+)
+SELECT 
+    EMPCODE,
+    name,
+    designation,
+    department,
+    login_time,
+    logout_time,
+    '${statusLabel}' as status
+FROM EmployeeDailyStatus
+${filterClause}
+ORDER BY EMPCODE ASC;
 `, { replacements: { selectedDate } });
+
             return res.status(200).send({
                 success: true,
-                data: woEmployees,
-                total: woEmployees.length,
-                type: 'weekly_off'
+                data: atnEmployees,
+                total: atnEmployees.length,
+                type: type
             });
         }
 
         if (type === 'range_absent_unique') {
             const startDate = req.body.from_date || req.body.startDate || '2026-10-01';
             const endDate = req.body.to_date || req.body.endDate || '2026-10-21';
+            const LeftEmp = req.body.LeftEmp;
+            const leftEmpRangeFilter = (LeftEmp == 1)
+                ? "AND (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '' OR CAST(EM.LASTWOR_DATE AS DATE) >= CAST(atn.dateoffice AS DATE))"
+                : "AND (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')";
+
             const [uniqueAbsent] = await sequelize.query(`
-SELECT
-    EM.EMPCODE,
-    LTRIM(RTRIM(CONCAT(EM.EMPFIRSTNAME, ' ', EM.EMPLASTNAME))) as name,
-    EM.EMPLOYEEDESIGNATION as designation,
-    M68.Misc_Name as department,
-    COUNT(A.dateoffice) as absent_days,
+;WITH DateRange AS (
+    SELECT CAST(:startDate AS DATE) AS DateValue
+    UNION ALL
+    SELECT DATEADD(DAY, 1, DateValue)
+    FROM DateRange
+    WHERE DateValue < CAST(:endDate AS DATE)
+),
+DailyEmp AS (
+    SELECT 
+        CAST(atn.dateoffice AS DATE) AS dateoffice,
+        atn.emp_code,
+        MAX(EM.EMPFIRSTNAME) AS EMPFIRSTNAME,
+        MAX(EM.EMPLASTNAME) AS EMPLASTNAME,
+        MAX(EM.EMPLOYEEDESIGNATION) AS EMPLOYEEDESIGNATION,
+        MAX(EM.DIVISION) AS DIVISION,
+        LTRIM(RTRIM(MAX(atn.status))) AS status,
+        LTRIM(RTRIM(MAX(atn.flag))) AS flag
+    FROM attendancetable atn WITH (NOLOCK)
+    JOIN employeemaster EM WITH (NOLOCK) ON EM.empcode = atn.emp_code
+    JOIN Employee_AtnStatus eas WITH (NOLOCK) ON eas.Status = atn.Status
+    WHERE atn.dateoffice >= :startDate 
+      AND atn.dateoffice < DATEADD(DAY, 1, :endDate)
+      AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
+      AND (EM.CURRENTJOINDATE IS NULL OR EM.CURRENTJOINDATE = '' OR CAST(EM.CURRENTJOINDATE AS DATE) <= CAST(atn.dateoffice AS DATE))
+      ${leftEmpRangeFilter}
+      ${locationFilter}
+    GROUP BY CAST(atn.dateoffice AS DATE), atn.emp_code
+),
+EmployeeDailyStatus AS (
+    SELECT 
+        DE.dateoffice,
+        DE.emp_code AS EMPCODE,
+        LTRIM(RTRIM(CONCAT(DE.EMPFIRSTNAME, ' ', DE.EMPLASTNAME))) as name,
+        DE.EMPLOYEEDESIGNATION as designation,
+        M68.Misc_Name as department,
+        CASE
+            WHEN (EAS.Leave = 1 OR DE.status IN ('PL', 'ML', 'HEL', 'CL', 'SL', 'EL')) THEN 'LEAVE'
+            WHEN DE.dateoffice >= CAST(GETDATE() AS DATE) THEN
+                CASE
+                    WHEN (DE.flag = 'WO' OR DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN 'WEEKLY_OFF'
+                    WHEN (DE.flag = 'P' OR (DE.flag <> 'A' AND DE.flag IS NOT NULL AND DE.flag <> '' AND DE.flag <> 'WO')) THEN 'PRESENT'
+                    ELSE 'ABSENT'
+                END
+            ELSE
+                CASE
+                    WHEN (DE.status = 'WO' OR (EAS.WeekOff = 1 AND DE.status NOT IN ('WOP', 'POW', 'HP'))) THEN 'WEEKLY_OFF'
+                    WHEN (EAS.Present = 1 OR EAS.HalfDay = 1 OR EAS.Relaxation = 1 OR ISNULL(EAS.Value, 0) > 0 
+                          OR DE.status IN ('P', 'EG', 'DEV', 'MP', 'LP', 'TO', 'HP', 'WOP', 'POW', 'P1F', 'P2F', 'PHD', 'HLF')) THEN 'PRESENT'
+                    ELSE 'ABSENT'
+                END
+        END AS AtnCategory
+    FROM DailyEmp DE
+    LEFT JOIN Employee_AtnStatus EAS WITH (NOLOCK) ON EAS.Status = DE.status
+    LEFT JOIN MISC_MST M68 WITH (NOLOCK) ON M68.Misc_Type = 68 AND M68.Misc_Code = DE.DIVISION AND (ISNULL(M68.Export_Type, 0) < 3)
+)
+SELECT 
+    EMPCODE,
+    name,
+    designation,
+    department,
+    COUNT(dateoffice) as absent_days,
     'ABSENT' as status
-FROM attendancetable A WITH (NOLOCK)
-INNER JOIN EMPLOYEEMASTER EM WITH (NOLOCK) ON A.Emp_Code = EM.EMPCODE
-LEFT JOIN MISC_MST M68 ON M68.Misc_Type = 68 AND M68.Misc_Code = EM.DIVISION AND (ISNULL(M68.Export_Type, 0) < 3)
-WHERE (EM.LASTWOR_DATE IS NULL OR EM.LASTWOR_DATE = '')
-  AND (EM.Export_Type < 3 OR EM.Export_Type IS NULL)
-  AND CAST(A.dateoffice AS DATE) >= :startDate
-  AND CAST(A.dateoffice AS DATE) <= :endDate
-  AND (UPPER(LTRIM(RTRIM(A.flag))) = 'A' OR UPPER(LTRIM(RTRIM(A.status))) = 'A')
-  ${locationFilter}
-GROUP BY EM.EMPCODE, EM.EMPFIRSTNAME, EM.EMPLASTNAME, EM.EMPLOYEEDESIGNATION, M68.Misc_Name
-ORDER BY absent_days DESC, EM.EMPCODE ASC
+FROM EmployeeDailyStatus
+WHERE AtnCategory = 'ABSENT'
+GROUP BY EMPCODE, name, designation, department
+ORDER BY absent_days DESC, EMPCODE ASC
+OPTION (MAXRECURSION 0);
 `, { replacements: { startDate, endDate } });
             return res.status(200).send({
                 success: true,
@@ -1952,5 +2247,815 @@ WHERE SRNO = ${SRNO}
         if (sequelize) {
             await sequelize.close();
         }
+    }
+};
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+exports.attendanceReport = async function (req, res) {
+    // const sequelize = await dbname(req,req.headers.compcode);
+    const sequelize = await dbname(req, req.query.compcode);
+    try {
+        const data = req.body;
+        const dateto = data.dateto;
+        const dateFrom = data.dateFrom;
+        const region = data.region;
+        const channel = data.channel;
+        const Cluster = data.Cluster;
+        const location = data.location;
+        const section = data.section;
+        const department = data.department;
+        const designation = data.designation;      
+        const emptype = data.emptype;
+        const empcode = data.empcode;
+        const reporttype = data.reporttype;
+        const LeftEmp = data.LeftEmp;
+        var query;
+        query = `select empcode from employeemaster where export_type<3`;
+        if (region) query += ` and sal_region in (${region}) `;
+        if (channel) query += ` and channel in (${channel}) `;
+        if (Cluster) query += ` and CLUSTER in (${Cluster}) `;
+        const user_location = data.user_location;
+        if (parseInt(user_location)) {
+            if (location) query += `and location in (${location}) `;
+        } else {
+            if (location) query += `and location in (select misc_code from misc_mst where misc_type = 85 and misc_hod in (${location})) `;
+        }
+        if (section) query += `and section in (${section}) `;
+        if (department) query += `and division in (${department}) `;
+        if (designation) {
+            // Split by comma and wrap each with double single-quotes
+            const desigList = designation
+                .split(',')
+                .map(d => `''${d.trim()}''`)
+                .join(',');
+            query += ` AND EMPLOYEEDESIGNATION IN (${desigList})`;
+        }
+        if (emptype) query += `and emptype in (${emptype}) `;
+        if (dateFrom) query += `and CURRENTJOINDATE <= @EndDate `;
+        if (empcode) {
+            query += `and empcode in (''${empcode}'') `;
+        }
+        if (LeftEmp == 1) {
+            query += `and (lastwor_date IS NULL OR lastwor_date > @StartDate) `
+        }
+        else {
+            query += `and lastwor_date IS NULL `
+        }
+        console.log(query, "this is query ")
+        let main_queryCopy;
+        console.log(req.query.compcode.trim().toLowerCase())
+        if (req.query.compcode.trim().toLowerCase().split("-")[0] == 'seva') {
+            console.log('ye chal rha h ')
+            main_queryCopy = `DECLARE @StartDate DATE = '${dateFrom}';
+DECLARE @EndDate DATE = '${dateto}';
+DECLARE @TempTable TABLE (
+DateValue DATE
+);
+DECLARE @Columns NVARCHAR(MAX);
+DECLARE @Columns1 NVARCHAR(MAX);
+DECLARE @Columns2 NVARCHAR(MAX);
+DECLARE @Columns3 NVARCHAR(MAX);
+DECLARE @PivotQuery NVARCHAR(MAX);
+DECLARE @PivotColumns NVARCHAR(MAX);
+DECLARE @StatusColumns NVARCHAR(MAX);
+DECLARE @StatusColumns2 NVARCHAR(MAX);
+WITH DateRange AS (
+SELECT @StartDate AS DateValue
+UNION ALL
+SELECT DATEADD(DAY, 1, DateValue)
+FROM DateRange
+WHERE DateValue < @EndDate
+)
+INSERT INTO @TempTable (DateValue)
+SELECT DateValue
+FROM DateRange
+OPTION (MAXRECURSION 0);
+SELECT @PivotColumns = STRING_AGG(QUOTENAME(DateValue), ',')
+FROM @TempTable;
+SELECT @Columns = COALESCE(@Columns + ', ', '') + QUOTENAME(FORMAT(DateValue, 'yyyy-MM-dd')) + ' as ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM')) FROM @TempTable;
+SELECT @Columns1 = COALESCE(@Columns1 + ', ', '') + QUOTENAME(FORMAT(DateValue, 'yyyy-MM-dd')) + ' as ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM') + '_in1') FROM @TempTable;
+SELECT @Columns2 = COALESCE(@Columns2 + ', ', '') + QUOTENAME(FORMAT(DateValue, 'yyyy-MM-dd')) + ' as ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM') + '_out1') FROM @TempTable;
+SELECT @Columns3 = COALESCE(@Columns3 + ', ', '') + QUOTENAME(FORMAT(DateValue, 'dd-MMM')) + ', ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM') + '_in1') + ', ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM') + '_out1') FROM @TempTable;
+SET @StatusColumns = (
+SELECT STRING_AGG('SUM(IIF(status=''' + status + ''', 1, 0)) AS ' + QUOTENAME(status), ', ')
+FROM (
+SELECT DISTINCT status
+FROM attendancetable
+WHERE dateoffice BETWEEN @StartDate AND @EndDate
+) AS StatusList
+);
+SET @StatusColumns2 = (
+SELECT STRING_AGG( QUOTENAME(status), ', ')
+FROM (
+SELECT DISTINCT status
+FROM attendancetable
+WHERE dateoffice BETWEEN @StartDate AND @EndDate
+) AS StatusList
+);
+SET @PivotQuery = '
+select fst.emp_code AS Empcode,
+(select top 1 concat(title,'' '',empfirstname,'' '',EMPLASTNAME) from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3) as EmployeeName,
+(select top 1 CURRENTJOINDATE from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3) as JoiningDate,
+(select top 1 misc_name from misc_mst where misc_type = 91 and misc_code =(select top 1 sal_region from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Region,
+(select top 1 misc_name from misc_mst where misc_type = 627 and misc_code =(select top 1 channel from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Channel,
+(select top 1 misc_name from misc_mst where misc_type = 626 and misc_code =(select top 1 cluster from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Cluster,
+(select top 1 misc_name from misc_mst where misc_type = 85 and misc_code =(select top 1 location from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Location,
+(select top 1 misc_name from misc_mst where misc_type = 81 and misc_code =(select top 1 section from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Section,
+(select top 1 misc_name from misc_mst where misc_type = 68 and misc_code =(select top 1 division from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Department,
+(select top 1 EMPLOYEEDESIGNATION from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3) as Designation,
+'+@Columns3+ ' ,'+@StatusColumns2+',gghf.present as [Paid Days],gghf.penalty as [Total Penalty Days],'+cast((select top 1 count() from @TempTable) as varchar(3))+' as MonthCount from (SELECT EMP_CODE, ' + @Columns + '
+FROM (
+SELECT EMP_CODE, dateoffice, status
+FROM attendancetable where dateoffice between @StartDate and @EndDate and EMP_CODE in (${query})
+) AS p1
+PIVOT (
+MAX(status) FOR dateoffice IN (' + @PivotColumns + ')
+) AS p)as fst
+INNER JOIN (
+SELECT EMP_CODE, ' + @Columns1 + '
+FROM (
+SELECT EMP_CODE, dateoffice, convert (varchar(8),in1,108) as in1
+FROM attendancetable where dateoffice between @StartDate and @EndDate and EMP_CODE in (${query})
+) AS src
+PIVOT (
+MAX(in1) FOR dateoffice IN (' + @PivotColumns + ')
+) AS p2
+) AS p2 ON fst.EMP_CODE = p2.EMP_CODE
+INNER JOIN (
+SELECT EMP_CODE, ' + @Columns2 + '
+FROM (
+SELECT EMP_CODE, dateoffice, convert (varchar(8),out1,108) as out1
+FROM attendancetable where dateoffice between @StartDate and @EndDate and EMP_CODE in (${query})
+) AS src
+PIVOT (
+MAX(out1) FOR dateoffice IN (' + @PivotColumns + ')
+) AS p3
+) AS asd ON fst.EMP_CODE = asd.EMP_CODE
+inner Join (
+SELECT emp_code, ' + @StatusColumns + ' ,(SUM(
+CASE
+WHEN status = ''POW'' AND ISNULL(presentvalue,0) > 0 AND ISNULL(wo_value,0) > 0 THEN ISNULL(presentvalue,0) + ISNULL(wo_value,0)
+WHEN ISNULL(presentvalue,0) = 0 AND ISNULL(wo_value,0) > 0 THEN ISNULL(wo_value,0)
+ELSE ISNULL(presentvalue,0)
+END
+)
+SUM(CASE WHEN status = ''A'' THEN (absentvalue)/2 ELSE 0 END) )
+AS Present
+,sum(penalty_days) as penalty
+FROM attendancetable
+join ( select value, status as st2,penalty_days from Employee_AtnStatus) as abcdss on abcdss.st2 = attendancetable.status
+--join employeemaster on empcode = emp_code
+where dateoffice between @StartDate and @EndDate GROUP BY emp_code
+) as gghf on fst.emp_code = gghf.emp_code '
+;
+EXEC sp_executesql @PivotQuery, N'@StartDate DATE, @EndDate DATE', @StartDate, @EndDate
+`;
+        }
+        else if (req.query.compcode.toLowerCase().split("-")[0] == 'bcpl') {
+            console.log('ye chal rha h bcpl ')
+            main_queryCopy = `DECLARE @StartDate DATE = '${dateFrom}';
+DECLARE @EndDate DATE = '${dateto}';
+DECLARE @TempTable TABLE (
+DateValue DATE
+);
+DECLARE @Columns NVARCHAR(MAX);
+DECLARE @Columns1 NVARCHAR(MAX);
+DECLARE @Columns2 NVARCHAR(MAX);
+DECLARE @Columns3 NVARCHAR(MAX);
+DECLARE @PivotQuery NVARCHAR(MAX);
+DECLARE @PivotColumns NVARCHAR(MAX);
+DECLARE @StatusColumns NVARCHAR(MAX);
+DECLARE @StatusColumns2 NVARCHAR(MAX);
+WITH DateRange AS (
+SELECT @StartDate AS DateValue
+UNION ALL
+SELECT DATEADD(DAY, 1, DateValue)
+FROM DateRange
+WHERE DateValue < @EndDate
+)
+INSERT INTO @TempTable (DateValue)
+SELECT DateValue
+FROM DateRange
+OPTION (MAXRECURSION 0);
+SELECT @PivotColumns = STRING_AGG(QUOTENAME(DateValue), ',')
+FROM @TempTable;
+SELECT @Columns = COALESCE(@Columns + ', ', '') + QUOTENAME(FORMAT(DateValue, 'yyyy-MM-dd')) + ' as ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM')) FROM @TempTable;
+SELECT @Columns1 = COALESCE(@Columns1 + ', ', '') + QUOTENAME(FORMAT(DateValue, 'yyyy-MM-dd')) + ' as ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM') + '_in1') FROM @TempTable;
+SELECT @Columns2 = COALESCE(@Columns2 + ', ', '') + QUOTENAME(FORMAT(DateValue, 'yyyy-MM-dd')) + ' as ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM') + '_out1') FROM @TempTable;
+SELECT @Columns3 = COALESCE(@Columns3 + ', ', '') + QUOTENAME(FORMAT(DateValue, 'dd-MMM')) + ', ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM') + '_in1') + ', ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM') + '_out1') FROM @TempTable;
+SET @StatusColumns = (
+SELECT STRING_AGG(
+'SUM(IIF(status=''' + status + ''', ISNULL(value,0), 0)) AS ' + QUOTENAME(status),
+', '
+)
+FROM (
+SELECT DISTINCT status
+FROM attendancetable
+WHERE dateoffice BETWEEN @StartDate AND @EndDate AND status <> 'A'
+) AS StatusList
+);
+
+SET @StatusColumns2 = (
+SELECT STRING_AGG( QUOTENAME(status), ', ')
+FROM (
+SELECT DISTINCT status
+FROM attendancetable
+WHERE dateoffice BETWEEN @StartDate AND @EndDate AND status <> 'A'
+) AS StatusList
+);
+SET @PivotQuery = '
+select fst.emp_code AS Empcode,
+(select top 1 concat(title,'' '',empfirstname,'' '',EMPLASTNAME) from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3) as EmployeeName,
+(select top 1 CURRENTJOINDATE from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3) as JoiningDate,
+(select top 1 misc_name from misc_mst where misc_type = 91 and misc_code =(select top 1 sal_region from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Region,
+(select top 1 misc_name from misc_mst where misc_type = 627 and misc_code =(select top 1 channel from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Channel,
+(select top 1 misc_name from misc_mst where misc_type = 626 and misc_code =(select top 1 cluster from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Cluster,
+(select top 1 misc_name from misc_mst where misc_type = 85 and misc_code =(select top 1 location from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Location,
+(select top 1 misc_name from misc_mst where misc_type = 81 and misc_code =(select top 1 section from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Section,
+(select top 1 misc_name from misc_mst where misc_type = 68 and misc_code =(select top 1 division from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Department,
+(select top 1 EMPLOYEEDESIGNATION from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3) as Designation,
+'+@Columns3+ ' ,'+@StatusColumns2+',gghf.present as [Paid Days],gghf.Absent_Value as [Absent Value],gghf.penalty as [Total Penalty Days],'+cast((select top 1 count() from @TempTable) as varchar(3))+' as MonthCount from (SELECT EMP_CODE, ' + @Columns + '
+FROM (
+SELECT EMP_CODE, dateoffice, status
+FROM attendancetable where dateoffice between @StartDate and @EndDate and EMP_CODE in (${query})
+) AS p1
+PIVOT (
+MAX(status) FOR dateoffice IN (' + @PivotColumns + ')
+) AS p)as fst
+INNER JOIN (
+SELECT EMP_CODE, ' + @Columns1 + '
+FROM (
+SELECT EMP_CODE, dateoffice, convert (varchar(8),in1,108) as in1
+FROM attendancetable where dateoffice between @StartDate and @EndDate and EMP_CODE in (${query})
+) AS src
+PIVOT (
+MAX(in1) FOR dateoffice IN (' + @PivotColumns + ')
+) AS p2
+) AS p2 ON fst.EMP_CODE = p2.EMP_CODE
+INNER JOIN (
+SELECT EMP_CODE, ' + @Columns2 + '
+FROM (
+SELECT EMP_CODE, dateoffice, convert (varchar(8),out1,108) as out1
+FROM attendancetable where dateoffice between @StartDate and @EndDate and EMP_CODE in (${query})
+) AS src
+PIVOT (
+MAX(out1) FOR dateoffice IN (' + @PivotColumns + ')
+) AS p3
+) AS asd ON fst.EMP_CODE = asd.EMP_CODE
+inner Join (
+SELECT emp_code, ' + @StatusColumns + ', SUM(
+CASE
+WHEN status = ''POW'' AND ISNULL(presentvalue,0) > 0 AND ISNULL(wo_value,0) > 0 THEN ISNULL(presentvalue,0) + ISNULL(wo_value,0)
+WHEN ISNULL(presentvalue,0) = 0 AND ISNULL(wo_value,0) > 0 THEN ISNULL(wo_value,0)
+ELSE ISNULL(presentvalue,0)
+END
+)
+AS Present,
+SUM(
+CASE
+WHEN absentvalue > 0
+THEN absentvalue
+ELSE 0
+END
+) AS Absent_Value
+,sum(penalty_days) as penalty
+FROM attendancetable
+join ( select value, status as st2,penalty_days from Employee_AtnStatus) as abcdss on abcdss.st2 = attendancetable.status
+--join employeemaster on empcode = emp_code
+where dateoffice between @StartDate and @EndDate GROUP BY emp_code
+) as gghf on fst.emp_code = gghf.emp_code '
+;
+EXEC sp_executesql @PivotQuery, N'@StartDate DATE, @EndDate DATE', @StartDate, @EndDate`;
+        }
+        else if (req.query.compcode.toLowerCase().split("-")[0] == 'arora') {
+            console.log('ye chal rha h bcpl ')
+            main_queryCopy = `DECLARE @StartDate DATE = '${dateFrom}';
+DECLARE @EndDate DATE = '${dateto}';
+DECLARE @TempTable TABLE (
+DateValue DATE
+);
+DECLARE @Columns NVARCHAR(MAX);
+DECLARE @Columns1 NVARCHAR(MAX);
+DECLARE @Columns2 NVARCHAR(MAX);
+DECLARE @Columns3 NVARCHAR(MAX);
+DECLARE @PivotQuery NVARCHAR(MAX);
+DECLARE @PivotColumns NVARCHAR(MAX);
+DECLARE @StatusColumns NVARCHAR(MAX);
+DECLARE @StatusColumns2 NVARCHAR(MAX);
+WITH DateRange AS (
+SELECT @StartDate AS DateValue
+UNION ALL
+SELECT DATEADD(DAY, 1, DateValue)
+FROM DateRange
+WHERE DateValue < @EndDate
+)
+INSERT INTO @TempTable (DateValue)
+SELECT DateValue
+FROM DateRange
+OPTION (MAXRECURSION 0);
+SELECT @PivotColumns = STRING_AGG(QUOTENAME(DateValue), ',')
+FROM @TempTable;
+SELECT @Columns = COALESCE(@Columns + ', ', '') + QUOTENAME(FORMAT(DateValue, 'yyyy-MM-dd')) + ' as ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM')) FROM @TempTable;
+SELECT @Columns1 = COALESCE(@Columns1 + ', ', '') + QUOTENAME(FORMAT(DateValue, 'yyyy-MM-dd')) + ' as ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM') + '_in1') FROM @TempTable;
+SELECT @Columns2 = COALESCE(@Columns2 + ', ', '') + QUOTENAME(FORMAT(DateValue, 'yyyy-MM-dd')) + ' as ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM') + '_out1') FROM @TempTable;
+SELECT @Columns3 = COALESCE(@Columns3 + ', ', '') + QUOTENAME(FORMAT(DateValue, 'dd-MMM')) + ', ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM') + '_in1') + ', ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM') + '_out1') FROM @TempTable;
+SET @StatusColumns = (
+SELECT STRING_AGG(
+'SUM(IIF(atn.status = '''
+REPLACE(status, '''', '''''')
+''', 1, 0)) AS ' + QUOTENAME(status),
+', '
+)
+FROM (
+SELECT DISTINCT status
+FROM attendancetable
+WHERE dateoffice >= @StartDate
+AND dateoffice < DATEADD(DAY, 1, @EndDate)
+) AS StatusList
+);
+SET @StatusColumns2 = (
+SELECT STRING_AGG( QUOTENAME(status), ', ')
+FROM (
+SELECT DISTINCT status
+FROM attendancetable
+WHERE dateoffice BETWEEN @StartDate AND @EndDate
+) AS StatusList
+);
+SET @PivotQuery = '
+select fst.emp_code AS Empcode,
+(select top 1 concat(title,'' '',empfirstname,'' '',EMPLASTNAME) from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3) as EmployeeName,
+(select top 1 CURRENTJOINDATE from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3) as JoiningDate,
+(select top 1 misc_name from misc_mst where misc_type = 91 and misc_code =(select top 1 sal_region from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Region,
+(select top 1 misc_name from misc_mst where misc_type = 627 and misc_code =(select top 1 channel from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Channel,
+(select top 1 misc_name from misc_mst where misc_type = 626 and misc_code =(select top 1 cluster from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Cluster,
+(select top 1 misc_name from misc_mst where misc_type = 85 and misc_code =(select top 1 location from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Location,
+(select top 1 misc_name from misc_mst where misc_type = 81 and misc_code =(select top 1 section from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Section,
+(select top 1 misc_name from misc_mst where misc_type = 68 and misc_code =(select top 1 division from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Department,
+(select top 1 EMPLOYEEDESIGNATION from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3) as Designation,
+'+@Columns3+ ' ,'+@StatusColumns2+',gghf.present as [Paid Days],gghf.penalty as [Total Penalty Days],'+cast((select top 1 count() from @TempTable) as varchar(3))+' as MonthCount from (SELECT EMP_CODE, ' + @Columns + '
+FROM (
+SELECT EMP_CODE, dateoffice, status
+FROM attendancetable where dateoffice between @StartDate and @EndDate and EMP_CODE in (${query})
+) AS p1
+PIVOT (
+MAX(status) FOR dateoffice IN (' + @PivotColumns + ')
+) AS p)as fst
+INNER JOIN (
+SELECT EMP_CODE, ' + @Columns1 + '
+FROM (
+SELECT EMP_CODE, dateoffice, convert (varchar(8),in1,108) as in1
+FROM attendancetable where dateoffice between @StartDate and @EndDate and EMP_CODE in (${query})
+) AS src
+PIVOT (
+MAX(in1) FOR dateoffice IN (' + @PivotColumns + ')
+) AS p2
+) AS p2 ON fst.EMP_CODE = p2.EMP_CODE
+INNER JOIN (
+SELECT EMP_CODE, ' + @Columns2 + '
+FROM (
+SELECT EMP_CODE, dateoffice, convert (varchar(8),out1,108) as out1
+FROM attendancetable where dateoffice between @StartDate and @EndDate and EMP_CODE in (${query})
+) AS src
+PIVOT (
+MAX(out1) FOR dateoffice IN (' + @PivotColumns + ')
+) AS p3
+) AS asd ON fst.EMP_CODE = asd.EMP_CODE
+INNER JOIN (
+SELECT
+atn.EMP_CODE,
+' + @StatusColumns + ',
+SUM(ISNULL(abcdss.Value, 0)) AS Present,
+SUM(ISNULL(abcdss.penalty_days, 0)) AS penalty
+FROM attendancetable AS atn
+INNER JOIN Employee_AtnStatus AS abcdss
+ON abcdss.Status = atn.Status
+WHERE atn.dateoffice >= @StartDate
+AND atn.dateoffice < DATEADD(DAY, 1, @EndDate)
+AND atn.EMP_CODE IN (${query})
+GROUP BY atn.EMP_CODE
+) AS gghf
+ON fst.EMP_CODE = gghf.EMP_CODE '
+;
+EXEC sp_executesql @PivotQuery, N'@StartDate DATE, @EndDate DATE', @StartDate, @EndDate
+`;
+        }
+        else {
+            main_queryCopy = `DECLARE @StartDate DATE = '${dateFrom}';
+DECLARE @EndDate DATE = '${dateto}';
+DECLARE @TempTable TABLE (
+DateValue DATE
+);
+DECLARE @Columns NVARCHAR(MAX);
+DECLARE @Columns1 NVARCHAR(MAX);
+DECLARE @Columns2 NVARCHAR(MAX);
+DECLARE @Columns3 NVARCHAR(MAX);
+DECLARE @PivotQuery NVARCHAR(MAX);
+DECLARE @PivotColumns NVARCHAR(MAX);
+DECLARE @StatusColumns NVARCHAR(MAX);
+DECLARE @StatusColumns2 NVARCHAR(MAX);
+WITH DateRange AS (
+SELECT @StartDate AS DateValue
+UNION ALL
+SELECT DATEADD(DAY, 1, DateValue)
+FROM DateRange
+WHERE DateValue < @EndDate
+)
+INSERT INTO @TempTable (DateValue)
+SELECT DateValue
+FROM DateRange
+OPTION (MAXRECURSION 0);
+SELECT @PivotColumns = STRING_AGG(QUOTENAME(DateValue), ',')
+FROM @TempTable;
+SELECT @Columns = COALESCE(@Columns + ', ', '') + QUOTENAME(FORMAT(DateValue, 'yyyy-MM-dd')) + ' as ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM')) FROM @TempTable;
+SELECT @Columns1 = COALESCE(@Columns1 + ', ', '') + QUOTENAME(FORMAT(DateValue, 'yyyy-MM-dd')) + ' as ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM') + '_in1') FROM @TempTable;
+SELECT @Columns2 = COALESCE(@Columns2 + ', ', '') + QUOTENAME(FORMAT(DateValue, 'yyyy-MM-dd')) + ' as ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM') + '_out1') FROM @TempTable;
+SELECT @Columns3 = COALESCE(@Columns3 + ', ', '') + QUOTENAME(FORMAT(DateValue, 'dd-MMM')) + ', ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM') + '_in1') + ', ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM') + '_out1') FROM @TempTable;
+SET @StatusColumns = (
+SELECT STRING_AGG('SUM(IIF(status=''' + status + ''', 1, 0)) AS ' + QUOTENAME(status), ', ')
+FROM (
+SELECT DISTINCT status
+FROM attendancetable
+WHERE dateoffice BETWEEN @StartDate AND @EndDate
+) AS StatusList
+);
+SET @StatusColumns2 = (
+SELECT STRING_AGG( QUOTENAME(status), ', ')
+FROM (
+SELECT DISTINCT status
+FROM attendancetable
+WHERE dateoffice BETWEEN @StartDate AND @EndDate
+) AS StatusList
+);
+SET @PivotQuery = '
+select fst.emp_code AS Empcode,
+(select top 1 concat(title,'' '',empfirstname,'' '',EMPLASTNAME) from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3) as EmployeeName,
+(select top 1 CURRENTJOINDATE from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3) as JoiningDate,
+(select top 1 misc_name from misc_mst where misc_type = 91 and misc_code =(select top 1 sal_region from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Region,
+(select top 1 misc_name from misc_mst where misc_type = 627 and misc_code =(select top 1 channel from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Channel,
+(select top 1 misc_name from misc_mst where misc_type = 626 and misc_code =(select top 1 cluster from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Cluster,
+(select top 1 misc_name from misc_mst where misc_type = 85 and misc_code =(select top 1 location from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Location,
+(select top 1 misc_name from misc_mst where misc_type = 81 and misc_code =(select top 1 section from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Section,
+(select top 1 misc_name from misc_mst where misc_type = 68 and misc_code =(select top 1 division from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Department,
+(select top 1 EMPLOYEEDESIGNATION from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3) as Designation,
+'+@Columns3+ ' ,'+@StatusColumns2+',gghf.present as [Paid Days],gghf.penalty as [Total Penalty Days],'+cast((select top 1 count() from @TempTable) as varchar(3))+' as MonthCount from (SELECT EMP_CODE, ' + @Columns + '
+FROM (
+SELECT EMP_CODE, dateoffice, status
+FROM attendancetable where dateoffice between @StartDate and @EndDate and EMP_CODE in (${query})
+) AS p1
+PIVOT (
+MAX(status) FOR dateoffice IN (' + @PivotColumns + ')
+) AS p)as fst
+INNER JOIN (
+SELECT EMP_CODE, ' + @Columns1 + '
+FROM (
+SELECT EMP_CODE, dateoffice, convert (varchar(8),in1,108) as in1
+FROM attendancetable where dateoffice between @StartDate and @EndDate and EMP_CODE in (${query})
+) AS src
+PIVOT (
+MAX(in1) FOR dateoffice IN (' + @PivotColumns + ')
+) AS p2
+) AS p2 ON fst.EMP_CODE = p2.EMP_CODE
+INNER JOIN (
+SELECT EMP_CODE, ' + @Columns2 + '
+FROM (
+SELECT EMP_CODE, dateoffice, convert (varchar(8),out1,108) as out1
+FROM attendancetable where dateoffice between @StartDate and @EndDate and EMP_CODE in (${query})
+) AS src
+PIVOT (
+MAX(out1) FOR dateoffice IN (' + @PivotColumns + ')
+) AS p3
+) AS asd ON fst.EMP_CODE = asd.EMP_CODE
+inner Join (
+SELECT emp_code, ' + @StatusColumns + ', SUM(
+CASE
+WHEN status = ''POW'' AND ISNULL(presentvalue,0) > 0 AND ISNULL(wo_value,0) > 0 THEN ISNULL(presentvalue,0) + ISNULL(wo_value,0)
+WHEN ISNULL(presentvalue,0) = 0 AND ISNULL(wo_value,0) > 0 THEN ISNULL(wo_value,0)
+ELSE ISNULL(presentvalue,0)
+END
+)
+AS Present
+,sum(penalty_days) as penalty
+FROM attendancetable
+join ( select value, status as st2,penalty_days from Employee_AtnStatus) as abcdss on abcdss.st2 = attendancetable.status
+--join employeemaster on empcode = emp_code
+where dateoffice between @StartDate and @EndDate GROUP BY emp_code
+) as gghf on fst.emp_code = gghf.emp_code '
+;
+EXEC sp_executesql @PivotQuery, N'@StartDate DATE, @EndDate DATE', @StartDate, @EndDate
+`;
+        }
+        const main_query2Copy = `DECLARE @StartDate DATE = '${dateFrom}'; -- Set your start date
+DECLARE @EndDate DATE = '${dateto}'; -- Set your end date
+DECLARE @TempTable TABLE (
+DateValue DATE
+);
+DECLARE @Columns NVARCHAR(MAX);
+DECLARE @Columns3 NVARCHAR(MAX);
+DECLARE @PivotQuery NVARCHAR(MAX);
+DECLARE @PivotColumns NVARCHAR(MAX);
+DECLARE @StatusColumns NVARCHAR(MAX);
+DECLARE @StatusColumns2 NVARCHAR(MAX);
+WITH DateRange AS (
+SELECT @StartDate AS DateValue
+UNION ALL
+SELECT DATEADD(DAY, 1, DateValue)
+FROM DateRange
+WHERE DateValue < @EndDate
+)
+INSERT INTO @TempTable (DateValue)
+SELECT DateValue
+FROM DateRange
+OPTION (MAXRECURSION 0);
+SELECT @PivotColumns = STRING_AGG(QUOTENAME(DateValue), ',')
+FROM @TempTable;
+SELECT @Columns = COALESCE(@Columns + ', ', '') + QUOTENAME(FORMAT(DateValue, 'yyyy-MM-dd')) + ' as ' + QUOTENAME(FORMAT(DateValue, 'dd-MMM')) FROM @TempTable;
+SELECT @Columns3 = COALESCE(@Columns3 + ', ', '') + QUOTENAME(FORMAT(DateValue, 'dd-MMM')) FROM @TempTable;
+SET @StatusColumns = (
+SELECT STRING_AGG('SUM(IIF(status=''' + status + ''', 1, 0)) AS ' + QUOTENAME(status), ', ')
+FROM (
+SELECT DISTINCT status
+FROM attendancetable
+WHERE dateoffice BETWEEN @StartDate AND @EndDate
+) AS StatusList
+);
+SET @StatusColumns2 = (
+SELECT STRING_AGG( QUOTENAME(status), ', ')
+FROM (
+SELECT DISTINCT status
+FROM attendancetable
+WHERE dateoffice BETWEEN @StartDate AND @EndDate
+) AS StatusList
+);
+SET @PivotQuery = '
+select fst.emp_code,
+(select top 1 concat(title,'' '',empfirstname,'' '',EMPLASTNAME) from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3) as EmployeeName,
+(select top 1 CURRENTJOINDATE from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3) as JoiningDate,
+(select top 1 misc_name from misc_mst where misc_type = 91 and misc_code =(select top 1 sal_region from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Region,
+(select top 1 misc_name from misc_mst where misc_type = 627 and misc_code =(select top 1 channel from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Channel,
+(select top 1 misc_name from misc_mst where misc_type = 626 and misc_code =(select top 1 cluster from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Cluster,
+(select top 1 misc_name from misc_mst where misc_type = 85 and misc_code =(select top 1 location from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Location,
+(select top 1 misc_name from misc_mst where misc_type = 81 and misc_code =(select top 1 section from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Section,
+(select top 1 misc_name from misc_mst where misc_type = 68 and misc_code =(select top 1 division from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3)) as Department,
+(select top 1 EMPLOYEEDESIGNATION from EMPLOYEEMASTER where empcode= fst.emp_code and export_type < 3) as Designation,
+CASE
+WHEN fst.RowLabel = ''In Time''
+THEN (
+SELECT TOP 1
+CAST(shiftstarttime AS VARCHAR(20))
+FROM attendancetable
+WHERE Emp_Code = fst.emp_code
+AND dateoffice BETWEEN @StartDate AND @EndDate
+AND shiftstarttime IS NOT NULL
+ORDER BY dateoffice
+)
+WHEN fst.RowLabel = ''Out Time''
+THEN (
+SELECT TOP 1
+CAST(shiftendtime AS VARCHAR(20))
+FROM attendancetable
+WHERE Emp_Code = fst.emp_code
+AND dateoffice BETWEEN @StartDate AND @EndDate
+AND shiftendtime IS NOT NULL
+ORDER BY dateoffice
+)
+ELSE ''''
+END AS [SHIFT TIME],fst.RowLabel AS [Type],
+'+@Columns3+','+@StatusColumns2+',gghf.present as [Paid Days],gghf.penalty as [Total Penalty Days] ,'+cast((select top 1 count() from
+@TempTable) as varchar(3))+' as MonthCount from (
+SELECT 1 AS RowOrder, EMP_CODE,''In Time'' AS RowLabel, ' + @Columns + '
+FROM (
+SELECT EMP_CODE, dateoffice, convert (varchar(8),in1,108) as in1
+FROM attendancetable where dateoffice between @StartDate and @EndDate and EMP_CODE in (${query})
+) AS src
+PIVOT (
+MAX(in1) FOR dateoffice IN (' + @PivotColumns + ')
+) AS p1
+union all
+SELECT 2 AS RowOrder, EMP_CODE,''Out Time'' AS RowLabel, ' + @Columns + '
+FROM (
+SELECT EMP_CODE, dateoffice, convert (varchar(8),out1,108) as out1
+FROM attendancetable where dateoffice between @StartDate and @EndDate and EMP_CODE in (${query})
+) AS src
+PIVOT (
+MAX(out1) FOR dateoffice IN (' + @PivotColumns + ')
+) AS p2
+UNION ALL
+SELECT 3 AS RowOrder, EMP_CODE,''Hours Worked'' AS RowLabel, ' + @Columns + '
+FROM (
+SELECT
+EMP_CODE,
+dateoffice,
+CAST(hoursworked AS VARCHAR(20)) AS hoursworked
+FROM attendancetable
+WHERE dateoffice BETWEEN @StartDate AND @EndDate
+AND EMP_CODE IN (${query})
+) src
+PIVOT (
+MAX(hoursworked)
+FOR dateoffice IN (' + @PivotColumns + ')
+) p3
+union all
+SELECT 4 AS RowOrder, EMP_CODE,''Day Status'' AS RowLabel, ' + @Columns + '
+FROM (
+SELECT EMP_CODE, dateoffice, status
+FROM attendancetable where dateoffice between @StartDate and @EndDate and EMP_CODE in (${query})
+) AS p1
+PIVOT (
+MAX(status) FOR dateoffice IN (' + @PivotColumns + ')
+) AS p4
+
+)as fst inner Join (
+SELECT emp_code, ' + @StatusColumns + ', SUM(
+CASE
+WHEN status = ''POW'' AND ISNULL(presentvalue,0) > 0 AND ISNULL(wo_value,0) > 0 THEN ISNULL(presentvalue,0) + ISNULL(wo_value,0)
+WHEN ISNULL(presentvalue,0) = 0 AND ISNULL(wo_value,0) > 0 THEN ISNULL(wo_value,0)
+ELSE ISNULL(presentvalue,0)
+END
+)
+AS Present
+,sum(penalty_days) as penalty
+FROM attendancetable
+join ( select value, status as st2,penalty_days from Employee_AtnStatus) as abcdss on abcdss.st2 = attendancetable.status
+--join employeemaster on empcode = emp_code
+where dateoffice between @StartDate and @EndDate
+GROUP BY emp_code
+) as gghf on fst.emp_code = gghf.emp_code order by fst.emp_code, fst.RowOrder'
+;
+EXEC sp_executesql @PivotQuery, N'@StartDate DATE, @EndDate DATE', @StartDate, @EndDate;
+`;
+        let txnDetails;
+        let reportName;
+        const dateFromStr = new Date(dateFrom).toLocaleDateString("en-GB", {
+            day: "2-digit",
+            month: "short",
+            year: "numeric",
+        });
+
+        if (reporttype == 2) {
+            console.log(main_query2Copy, "main_query2Copy")
+            txnDetails = await sequelize.query(main_query2Copy);
+            reportName = `Attendance Summary Report (Multi Line) ${dateFromStr}`;
+        } else if (reporttype == 1) {
+            console.log(main_queryCopy, 'main_queryCopy')
+            txnDetails = await sequelize.query(main_queryCopy);
+            reportName = `Attendance Summary Report (Single Line) ${dateFromStr}`;
+        }
+        const Company_Name = await sequelize.query(
+            `select top 1 comp_name from Comp_Mst`
+        );
+        if (data.output === "pdf") {
+            return res.status(200).json({
+                companyName: Company_Name[0][0]?.comp_name || "",
+                reportName,
+                dateFrom,
+                dateto,
+                reporttype,
+                rows: txnDetails[0],
+            });
+        }
+        const workbook = new ExcelJS.Workbook();
+        const worksheet = workbook.addWorksheet("Sheet1");
+        const today = new Date();
+        const monthYear = today.toLocaleString("default", { month: "long", year: "numeric" });
+        const formattedDate = today.toLocaleString("en-GB", {
+            day: "2-digit",
+            month: "short",
+            year: "numeric"
+        });
+        worksheet.mergeCells("A1:E1");
+        worksheet.getCell("A1").value = `${Company_Name[0][0]?.comp_name}`; // Replace with your company name
+        worksheet.getCell("A1").alignment = {
+            vertical: "middle",
+            horizontal: "center",
+        }; // Center the text
+        worksheet.getCell("A1").font = { bold: true, size: 16 }; // Make the text bold and increase font size
+        worksheet.mergeCells("A2:E2");
+        worksheet.getCell("A2").value = `${reportName} Generated Date: ${formattedDate}`; // Replace with your company name
+        worksheet.getCell("A2").alignment = {
+            vertical: "middle",
+            horizontal: "center",
+        }; // Center the text
+
+        // Add headers for the data starting from the 3rd row
+        const headers = Object?.keys(txnDetails[0][0]);
+        const headerRow = worksheet.addRow(headers);
+        headerRow.eachCell((cell) => {
+            cell.font = { bold: true, color: { argb: "FFFFFFFF" } }; // white font color
+            cell.fill = {
+                type: "pattern",
+                pattern: "solid",
+                fgColor: { argb: "FF006400" }, // dark green background color
+            };
+        });
+        // txnDetails[0]?.forEach((obj) => {
+        // const values = Object.values(obj);
+        // worksheet.addRow(values);
+        // });
+        txnDetails[0]?.forEach((obj) => {
+            const trimmedValues = Object.values(obj).map((val) =>
+                typeof val === "string" ? val.trim() : val
+            );
+            worksheet.addRow(trimmedValues);
+        });
+        // Find the index of "DOB" in headers
+        const dobIndex = headers.indexOf('JoiningDate') + 1; // +1 because columns are 1-based
+        if (dobIndex > 0) {
+            // Format the DOB column
+            worksheet.getColumn(dobIndex).eachCell({ includeEmpty: false }, (cell, rowNumber) => {
+                // Skip header row
+                if (rowNumber > 3) { // assuming headers are at row 3
+                    const dataRow = txnDetails[0][rowNumber - 4]; // adjust based on your data
+                    const dateValue = dataRow['JoiningDate'];
+                    if (dateValue) {
+                        // Convert to Date object if not already
+                        const dateObj = new Date(dateValue);
+                        cell.value = dateObj;
+                        cell.numFmt = 'dd mmm yyyy'; // format as "12 Jun 2025"
+                    }
+                }
+            });
+        }
+        // worksheet.columns.forEach(column => {
+        // let maxWidth = 0;
+        // column.eachCell({ includeEmpty: true }, cell => {
+        // const columnWidth = cell.value ? cell.value.toString().length : 10; // Minimum width 10
+        // maxWidth = Math.max(maxWidth, columnWidth);
+        // });
+        // column.width = maxWidth < 30 ? maxWidth : 30; // Set maximum width to 30
+        // });
+        res
+            .status(200)
+            .setHeader(
+                "Content-Type",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            );
+        res.setHeader(
+            "Content-Disposition",
+            'attachment; filename="Attendance_Report.xlsx"'
+        );
+        return workbook.xlsx
+            .write(res)
+            .then(() => {
+                res.end();
+            })
+            .catch((error) => {
+                console.error("Error creating workbook:", error);
+                res.status(500).send("Internal Server Error");
+            });
+    } catch (e) {
+        console.log(e)
+        const workbook = new ExcelJS.Workbook();
+        const worksheet = workbook.addWorksheet("Sheet1");
+        res
+            .status(200)
+            .setHeader(
+                "Content-Type",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            );
+        res.setHeader(
+            "Content-Disposition",
+            'attachment; filename="AttdenceReport.xlsx"'
+        );
+        return workbook.xlsx
+            .write(res)
+            .then(() => {
+                res.end();
+            })
+            .catch((error) => {
+                console.error("Error creating workbook:", error);
+                res.status(500).send("Internal Server Error");
+            });
+    } finally {
+        await sequelize.close();
     }
 };

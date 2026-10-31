@@ -66,3 +66,37 @@ BEGIN
     PRINT 'Table dbo.RPA_Job_Logs already exists.';
 END
 GO
+
+IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'RPA_Dealer_Mailboxes' AND type = 'U')
+BEGIN
+    CREATE TABLE dbo.RPA_Dealer_Mailboxes (
+        Connection_Id BIGINT IDENTITY(1,1) NOT NULL,
+        Comp_Code VARCHAR(20) NOT NULL DEFAULT 'devteam',
+        User_Id VARCHAR(100) NOT NULL DEFAULT 'admin',
+        Provider VARCHAR(20) NOT NULL, -- 'GMAIL' or 'OUTLOOK'
+        Mailbox_Email NVARCHAR(255) NOT NULL,
+        Encrypted_Refresh_Token NVARCHAR(MAX) NOT NULL,
+        Token_Iv NVARCHAR(64) NOT NULL,
+        Token_Tag NVARCHAR(64) NOT NULL,
+        Scope NVARCHAR(500) NULL,
+        Status VARCHAR(30) NOT NULL DEFAULT 'CONNECTED', -- 'CONNECTED', 'EXPIRED', 'REVOKED'
+        Expires_At DATETIME2 NULL,
+        Last_Sync_At DATETIME2 NULL,
+        Created_At DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+        Updated_At DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+
+        CONSTRAINT PK_RPA_Dealer_Mailboxes PRIMARY KEY CLUSTERED (Connection_Id ASC),
+        CONSTRAINT UQ_RPA_Dealer_Mailboxes UNIQUE (Comp_Code, Provider, Mailbox_Email)
+    );
+
+    CREATE NONCLUSTERED INDEX IX_RPA_Mailboxes_Dealer ON dbo.RPA_Dealer_Mailboxes(Comp_Code, Status);
+    CREATE NONCLUSTERED INDEX IX_RPA_Mailboxes_Email ON dbo.RPA_Dealer_Mailboxes(Mailbox_Email);
+
+    PRINT 'Table dbo.RPA_Dealer_Mailboxes created successfully.';
+END
+ELSE
+BEGIN
+    PRINT 'Table dbo.RPA_Dealer_Mailboxes already exists.';
+END
+GO
+

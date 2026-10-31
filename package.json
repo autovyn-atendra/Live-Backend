@@ -7,7 +7,9 @@
     "dev": "nodemon index.js",
     "start": "node index.js",
     "rpa:worker": "node routes/rpa/rpa.worker.js",
-    "rpa:attendance": "node routes/rpa/attendance.worker.js"
+    "rpa:attendance": "node routes/rpa/attendance.worker.js",
+    "test:rpa": "node routes/rpa/test-dealer-email-rpa.js",
+    "billing:live": "node routes/rpa/scripts/live-whatsapp-billing-otp.js"
   },
   "keywords": [],
   "author": "",

@@ -9,8 +9,16 @@ const rpaController = require("../../routes/rpa/rpa.controller");
  *  2. Or standard ERP authentication with compcode
  */
 function rpaAuthMiddleware(req, res, next) {
-    // Direct file download route is triggered by browser <a> links, exempt it from custom header requirement
-    if (req.path === "/attendance/file") {
+    // Direct file download & SSE streams exempt from custom header requirement
+    if (
+        req.path === "/attendance/file" ||
+        req.path === "/whatsapp/qr" ||
+        req.path === "/whatsapp/live-stream" ||
+        req.path === "/outlook/live-stream" ||
+        req.path === "/email/oauth/callback" ||
+        req.path === "/email/live-stream" ||
+        req.path === "/vynfinance/live-stream"
+    ) {
         return next();
     }
 
@@ -48,4 +56,35 @@ router.post("/attendance/download", rpaController.downloadAttendance);
 router.get("/attendance/stream", rpaController.streamAttendance);
 router.get("/attendance/file", rpaController.downloadAttendanceFile);
 
+// WhatsApp & DMS Automation Hub
+router.get("/whatsapp/status", rpaController.getWhatsAppStatus);
+router.get("/whatsapp/qr", rpaController.streamWhatsAppQr);
+router.post("/whatsapp/read-otp", rpaController.readWhatsAppOtp);
+router.get("/whatsapp/read-otp", rpaController.readWhatsAppOtp);
+router.post("/whatsapp/disconnect", rpaController.disconnectWhatsApp);
+router.get("/whatsapp/live-stream", rpaController.streamWhatsAppAutomation);
+
+// Outlook / Office 365 Email OTP Automation Hub (Single Profile)
+router.get("/outlook/status", rpaController.getOutlookStatus);
+router.post("/outlook/read-otp", rpaController.readOutlookOtp);
+router.get("/outlook/read-otp", rpaController.readOutlookOtp);
+router.post("/outlook/disconnect", rpaController.disconnectOutlook);
+router.get("/outlook/live-stream", rpaController.streamOutlookAutomation);
+
+// Dealer-Wise Email OAuth & OTP Integration Hub (Gmail & Microsoft Graph)
+router.get("/email/oauth/url", rpaController.getEmailOAuthUrl);
+router.get("/email/oauth/callback", rpaController.handleEmailOAuthCallback);
+router.get("/email/connections", rpaController.getDealerMailboxes);
+router.post("/email/test", rpaController.testDealerMailbox);
+router.get("/email/read-otp", rpaController.readDealerEmailOtp);
+router.post("/email/read-otp", rpaController.readDealerEmailOtp);
+router.post("/email/disconnect", rpaController.disconnectDealerMailbox);
+router.get("/email/live-stream", rpaController.streamDealerEmailAutomation);
+
+// VYNFINANCE Remote Desktop RPA Hub
+router.post("/vynfinance/login", rpaController.triggerVynfinanceLogin);
+router.get("/vynfinance/live-stream", rpaController.streamVynfinanceAutomation);
+
 module.exports = router;
+
+

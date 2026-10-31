@@ -48,6 +48,7 @@ autovyn-72508-07afc0358dec.json
 
 # Secrets
 .env
+whatsapp_session/
 .env.*
 !.env.example
 !.env.rpa.example
