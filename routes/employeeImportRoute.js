@@ -290,9 +290,25 @@ function formatUserFriendlyErrorMessage(error) {
       : "Duplicate Record Error: A record with this code/key already exists in the database.";
   }
 
-  // 5. Conversion failed (date/datetime/int)
-  if (/Conversion failed/i.test(rawMsg) || /converting date/i.test(rawMsg)) {
-    return "Data Format Error: Failed to convert date or number. Please check date (DD/MM/YYYY) and numeric values in Excel.";
+  // 5. Specific conversion failures (e.g. nvarchar to int/numeric for master dropdowns)
+  if (/Conversion failed when converting/i.test(rawMsg)) {
+    const match = rawMsg.match(/converting the (?:nvarchar|varchar) value '([^']+)' to data type (\w+)/i);
+    if (match) {
+      return `Master Lookup Error: Value '${match[1]}' is not a valid numeric ID (${match[2]}). It was not found in the corresponding master table.`;
+    }
+  }
+
+  // 6. Date conversion failure
+  if (/converting (?:date|datetime)/i.test(rawMsg) || /conversion failed.*date/i.test(rawMsg)) {
+    return "Date Format Error: Failed to convert date. Please ensure dates are in DD/MM/YYYY format.";
+  }
+
+  // 7. General conversion failure
+  if (/Conversion failed/i.test(rawMsg)) {
+    const match = rawMsg.match(/value '([^']+)'/i);
+    return match
+      ? `Data Format Error: Value '${match[1]}' could not be converted to the required column type.`
+      : "Data Format Error: Failed to convert data. Please check column values.";
   }
 
   // 6. Foreign key violation
@@ -746,6 +762,22 @@ exports.excelimportFinal = async function (req, res) {
       "EMP SHIFT": "EMP_SHIFT",
       EMPCODE: "EMPCODE",
       EmpCode: "EMPCODE",
+      empcode: "EMPCODE",
+      "EMP CODE": "EMPCODE",
+      "Emp Code": "EMPCODE",
+      "emp code": "EMPCODE",
+      EMP_CODE: "EMPCODE",
+      Emp_Code: "EMPCODE",
+      emp_code: "EMPCODE",
+      "Employee Code": "EMPCODE",
+      "EMPLOYEE CODE": "EMPCODE",
+      "employee code": "EMPCODE",
+      Employee_Code: "EMPCODE",
+      EMPLOYEE_CODE: "EMPCODE",
+      employee_code: "EMPCODE",
+      CODE: "EMPCODE",
+      Code: "EMPCODE",
+      code: "EMPCODE",
       PDIST: "PDIST",
       "Permanent District": "PDIST",
       CDIST: "CDIST",
@@ -1043,17 +1075,29 @@ exports.excelimportFinal = async function (req, res) {
     // Existing DB records mapping
     const existingRecords = await EmployeeMaster.findAll({ raw: true });
     const existingByEmpCode = {};
+    const existingByEmpCodeUpper = {};
+    const existingByUid = {};
+    const existingByPan = {};
+    const existingByMobile = {};
     const uidOwner = {};
     const bankOwnerActive = {};
     const panOwner = {};
     const mobileOwnerActive = {};
 
     existingRecords.forEach(e => {
-      if (e.EMPCODE) existingByEmpCode[e.EMPCODE] = e;
+      if (e.EMPCODE) {
+        const rawCode = String(e.EMPCODE).trim();
+        const upperCode = rawCode.toUpperCase();
+        existingByEmpCode[rawCode] = e;
+        existingByEmpCodeUpper[upperCode] = e;
+        const intStr = String(parseInt(rawCode, 10));
+        if (!isNaN(intStr)) existingByEmpCodeUpper[intStr] = e;
+      }
       if (e.UID_NO) {
         const cleanUid = String(e.UID_NO).trim().replace(/\D/g, "");
         if (cleanUid && cleanUid.length === 12) {
-          uidOwner[cleanUid] = e.EMPCODE;
+          uidOwner[cleanUid] = String(e.EMPCODE || "").trim();
+          existingByUid[cleanUid] = e;
         }
       }
       if (e.BANKACCOUNTNO && (e.LASTWOR_DATE === null || e.LASTWOR_DATE === undefined)) {
@@ -1064,17 +1108,22 @@ exports.excelimportFinal = async function (req, res) {
           /^0+$/.test(cleanDbBank) ||
           ["NA", "N/A", "NULL", "NIL", "NONE", "CASH", "CHEQUE", "HOLD", "PENDING"].includes(cleanDbBank.toUpperCase());
         if (!isDummyDbBank) {
-          bankOwnerActive[cleanDbBank] = e.EMPCODE;
+          bankOwnerActive[cleanDbBank] = String(e.EMPCODE || "").trim();
         }
       }
       if (e.PANNO) {
         const cleanPan = String(e.PANNO).trim().toUpperCase();
         if (/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan)) {
-          panOwner[cleanPan] = e.EMPCODE;
+          panOwner[cleanPan] = String(e.EMPCODE || "").trim();
+          existingByPan[cleanPan] = e;
         }
       }
       if (e.MOBILE_NO && (e.LASTWOR_DATE === null || e.LASTWOR_DATE === undefined)) {
-        mobileOwnerActive[e.MOBILE_NO] = e.EMPCODE;
+        const cleanMobile = String(e.MOBILE_NO).trim().replace(/\D/g, "");
+        if (cleanMobile) {
+          mobileOwnerActive[cleanMobile] = String(e.EMPCODE || "").trim();
+          existingByMobile[cleanMobile] = e;
+        }
       }
     });
 
@@ -1118,10 +1167,12 @@ exports.excelimportFinal = async function (req, res) {
     );
 
     const miscMap = {};
+    const miscCodeMap = {};
     const maxMiscCode = {};
 
     miscTypes.forEach(tType => {
       miscMap[tType] = {};
+      miscCodeMap[tType] = {};
       maxMiscCode[tType] = 0;
     });
 
@@ -1138,8 +1189,14 @@ exports.excelimportFinal = async function (req, res) {
 
     miscData.forEach(m => {
       if (m.MISC_NAME) {
+        const cleanName = m.MISC_NAME.trim().toUpperCase();
         if (!miscMap[m.MISC_TYPE]) miscMap[m.MISC_TYPE] = {};
-        miscMap[m.MISC_TYPE][m.MISC_NAME.trim().toUpperCase()] = m.MISC_CODE;
+        miscMap[m.MISC_TYPE][cleanName] = m.MISC_CODE;
+      }
+      if (m.MISC_CODE !== null && m.MISC_CODE !== undefined) {
+        const cleanCode = String(m.MISC_CODE).trim();
+        if (!miscCodeMap[m.MISC_TYPE]) miscCodeMap[m.MISC_TYPE] = {};
+        miscCodeMap[m.MISC_TYPE][cleanCode] = m.MISC_NAME ? m.MISC_NAME.trim() : cleanCode;
       }
     });
 
@@ -1151,38 +1208,56 @@ exports.excelimportFinal = async function (req, res) {
 
       const upper = originalTyped.toUpperCase();
 
+      // 1. Match by Name (case-insensitive)
       if (miscMap[miscType] && miscMap[miscType][upper] !== undefined) {
         return { code: miscMap[miscType][upper], name: originalTyped };
       }
-      // Only allow auto-creation in MISC_MST for specified types:
-      // 68 (Department), 95 (Designation), 81 (Section), 672 (Grade), 662 (Punch Type),
-      // 1 (City), 2 (District), 90 (Shift), 657 (Marital Status), 654 (PF %)
-      const allowedMiscInsertTypes = new Set([68, 95, 81, 672, 662, 1, 2, 90, 657, 654]);
-      if (!allowedMiscInsertTypes.has(Number(miscType))) {
-        return;
+
+      // 2. Match by Code (e.g. numeric ID entered directly in sheet)
+      if (miscCodeMap[miscType] && miscCodeMap[miscType][originalTyped] !== undefined) {
+        return { code: Number(originalTyped) || originalTyped, name: miscCodeMap[miscType][originalTyped] };
+      }
+      const intCodeStr = String(parseInt(originalTyped, 10));
+      if (!isNaN(intCodeStr) && miscCodeMap[miscType] && miscCodeMap[miscType][intCodeStr] !== undefined) {
+        return { code: Number(intCodeStr), name: miscCodeMap[miscType][intCodeStr] };
       }
 
-      const newCode = (maxMiscCode[miscType] || 0) + 1;
-      maxMiscCode[miscType] = newCode;
+      // 3. Only allow auto-creation in MISC_MST for specified types:
+      // 68 (Department), 95 (Designation), 81 (Section), 672 (Grade), 662 (Punch Type),
+      // 1 (City), 2 (District), 90 (Shift), 657 (Marital Status), 654 (PF %), 8 (Bank Name)
+      const allowedMiscInsertTypes = new Set([68, 95, 81, 672, 662, 1, 2, 90, 657, 654, 8]);
+      if (!allowedMiscInsertTypes.has(Number(miscType))) {
+        return null;
+      }
 
-      await sequelize.query(
-        `INSERT INTO MISC_MST (MISC_TYPE, MISC_CODE, MISC_NAME, EXPORT_TYPE, ServerId, LOC_CODE)
-         VALUES (:type, :code, :name, 1, 1, :locCode)`,
-        {
-          replacements: {
-            type: miscType,
-            code: newCode,
-            name: originalTyped,
-            locCode: locCode || 1
-          },
-          transaction: t
-        }
-      );
+      try {
+        const newCode = (maxMiscCode[miscType] || 0) + 1;
+        maxMiscCode[miscType] = newCode;
 
-      if (!miscMap[miscType]) miscMap[miscType] = {};
-      miscMap[miscType][upper] = newCode;
+        await sequelize.query(
+          `INSERT INTO MISC_MST (MISC_TYPE, MISC_CODE, MISC_NAME, EXPORT_TYPE, ServerId, LOC_CODE)
+           VALUES (:type, :code, :name, 1, 1, :locCode)`,
+          {
+            replacements: {
+              type: miscType,
+              code: newCode,
+              name: originalTyped,
+              locCode: locCode || 1
+            },
+            transaction: t
+          }
+        );
 
-      return { code: newCode, name: originalTyped };
+        if (!miscMap[miscType]) miscMap[miscType] = {};
+        miscMap[miscType][upper] = newCode;
+        if (!miscCodeMap[miscType]) miscCodeMap[miscType] = {};
+        miscCodeMap[miscType][String(newCode)] = originalTyped;
+
+        return { code: newCode, name: originalTyped };
+      } catch (insertErr) {
+        console.warn(`Failed to auto-insert into MISC_MST for type ${miscType} (${originalTyped}):`, insertErr.message);
+        return null;
+      }
     }
 
     const allowedPaymentModes = new Set(["BANK TRANSFER", "CHEQUE", "CASH", "NEFT", "OTHER", "SALARY HOLD"]);
@@ -1231,9 +1306,56 @@ exports.excelimportFinal = async function (req, res) {
     // =========================================================================
     for (const row of data) {
       const rejectionReasons = [];
-      const targetEmpCode = row.EMPCODE ? String(row.EMPCODE).trim() : null;
-      const existingRecordForEmpCode = targetEmpCode ? existingByEmpCode[targetEmpCode] : null;
+
+      // Identify whether this row is an existing/duplicate employee to update
+      let rawEnteredEmpCode = row.EMPCODE ? String(row.EMPCODE).trim() : null;
+      if (rawEnteredEmpCode && rawEnteredEmpCode.endsWith(".0")) {
+        rawEnteredEmpCode = rawEnteredEmpCode.slice(0, -2);
+      }
+
+      let existingRecordForEmpCode = null;
+      let targetEmpCode = null;
+
+      // 1. Primary check by entered EMPCODE (case-insensitive & trimmed)
+      if (rawEnteredEmpCode) {
+        const upperCode = rawEnteredEmpCode.toUpperCase();
+        existingRecordForEmpCode = existingByEmpCodeUpper[upperCode] || existingByEmpCode[rawEnteredEmpCode];
+        if (existingRecordForEmpCode) {
+          targetEmpCode = String(existingRecordForEmpCode.EMPCODE).trim();
+        } else {
+          targetEmpCode = rawEnteredEmpCode;
+        }
+      }
+
+      // 2. Secondary check: If EMPCODE not provided or not matched, check if duplicate employee by Aadhar, PAN, or Mobile
+      if (!existingRecordForEmpCode && row.UID_NO) {
+        const cleanUid = String(row.UID_NO).trim().replace(/\D/g, "");
+        if (cleanUid && cleanUid.length === 12 && existingByUid[cleanUid]) {
+          existingRecordForEmpCode = existingByUid[cleanUid];
+          targetEmpCode = String(existingRecordForEmpCode.EMPCODE).trim();
+        }
+      }
+
+      if (!existingRecordForEmpCode && row.PANNO) {
+        const cleanPan = String(row.PANNO).trim().toUpperCase();
+        if (/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan) && existingByPan[cleanPan]) {
+          existingRecordForEmpCode = existingByPan[cleanPan];
+          targetEmpCode = String(existingRecordForEmpCode.EMPCODE).trim();
+        }
+      }
+
+      if (!existingRecordForEmpCode && row.MOBILE_NO && !row._allowDuplicateMobile) {
+        const cleanMobile = String(row.MOBILE_NO).trim().replace(/\D/g, "");
+        if (cleanMobile && cleanMobile.length === 10 && existingByMobile[cleanMobile]) {
+          existingRecordForEmpCode = existingByMobile[cleanMobile];
+          targetEmpCode = String(existingRecordForEmpCode.EMPCODE).trim();
+        }
+      }
+
       const isUpdateRow = !!existingRecordForEmpCode;
+      if (isUpdateRow && targetEmpCode) {
+        row.EMPCODE = targetEmpCode; // Set exact DB employee code
+      }
 
       // ----- Mandatory Fields Check -----
       if (!isUpdateRow && !isBypassed) {
@@ -1291,27 +1413,29 @@ exports.excelimportFinal = async function (req, res) {
       if (row.PANNO && !/^[A-Z]{5}[0-9]{4}[A-Z]$/i.test(row.PANNO)) rejectionReasons.push(`Invalid PAN No.: ${row.PANNO}`);
 
       // ----- DB Duplicate Checks -----
+      const targetEmpUpper = targetEmpCode ? targetEmpCode.toUpperCase().trim() : null;
+
       if (row.UID_NO) {
         const owner = uidOwner[row.UID_NO];
-        if (owner && owner !== targetEmpCode) {
+        if (owner && (!targetEmpUpper || owner.toUpperCase().trim() !== targetEmpUpper)) {
           rejectionReasons.push(`Aadhar Number already exists (${owner}): ${row.UID_NO}`);
         }
       }
       if (row.BANKACCOUNTNO) {
         const owner = bankOwnerActive[row.BANKACCOUNTNO];
-        if (owner && owner !== targetEmpCode) {
+        if (owner && (!targetEmpUpper || owner.toUpperCase().trim() !== targetEmpUpper)) {
           rejectionReasons.push(`Bank Account Number already exists for an active employee (${owner}): ${row.BANKACCOUNTNO}`);
         }
       }
       if (row.PANNO) {
         const owner = panOwner[row.PANNO];
-        if (owner && owner !== targetEmpCode) {
+        if (owner && (!targetEmpUpper || owner.toUpperCase().trim() !== targetEmpUpper)) {
           rejectionReasons.push(`PAN Number already exists (${owner}): ${row.PANNO}`);
         }
       }
       if (row.MOBILE_NO && !row._allowDuplicateMobile) {
         const owner = mobileOwnerActive[row.MOBILE_NO];
-        if (owner && owner !== targetEmpCode) {
+        if (owner && (!targetEmpUpper || owner.toUpperCase().trim() !== targetEmpUpper)) {
           rejectionReasons.push(`Mobile Number already exists for an active employee (${owner}): ${row.MOBILE_NO}`);
         }
       }
@@ -1327,12 +1451,15 @@ exports.excelimportFinal = async function (req, res) {
       }
 
       // ----- Within-Excel Duplicate Checks -----
-      if (row.MOBILE_NO && !row._allowDuplicateMobile && mobileCounts[row.MOBILE_NO] > 1) {
-        rejectionReasons.push(`Duplicate Mobile Number in Excel: ${row.MOBILE_NO}`);
+      // Only check duplicates within the Excel sheet for new employees; updates to existing records are allowed
+      if (!isUpdateRow) {
+        if (row.MOBILE_NO && !row._allowDuplicateMobile && mobileCounts[row.MOBILE_NO] > 1) {
+          rejectionReasons.push(`Duplicate Mobile Number in Excel: ${row.MOBILE_NO}`);
+        }
+        if (row.UID_NO && aadharCounts[row.UID_NO] > 1) rejectionReasons.push(`Duplicate Aadhar Number in Excel: ${row.UID_NO}`);
+        if (row.BANKACCOUNTNO && bankCounts[row.BANKACCOUNTNO] > 1) rejectionReasons.push(`Duplicate Bank Account Number in Excel: ${row.BANKACCOUNTNO}`);
+        if (row.PANNO && panCounts[row.PANNO] > 1) rejectionReasons.push(`Duplicate PAN Number in Excel: ${row.PANNO}`);
       }
-      if (row.UID_NO && aadharCounts[row.UID_NO] > 1) rejectionReasons.push(`Duplicate Aadhar Number in Excel: ${row.UID_NO}`);
-      if (row.BANKACCOUNTNO && bankCounts[row.BANKACCOUNTNO] > 1) rejectionReasons.push(`Duplicate Bank Account Number in Excel: ${row.BANKACCOUNTNO}`);
-      if (row.PANNO && panCounts[row.PANNO] > 1) rejectionReasons.push(`Duplicate PAN Number in Excel: ${row.PANNO}`);
 
       // ----- EMPTYPE Normalization -----
       if (row.EMPTYPE) {
@@ -1427,12 +1554,16 @@ exports.excelimportFinal = async function (req, res) {
       // =======================================================================
       // STEP 5: Resolve / Auto-Create MISC_MST Values (ONLY for VALID Rows)
       // =======================================================================
+      const miscErrors = [];
+
       // 1. EMPLOYEEDESIGNATION (Misc_Type: 95) -> Stores Misc_Name in EMPLOYEEMASTER
       if (row.EMPLOYEEDESIGNATION) {
         const resDesig = await resolveOrAddMisc(95, row.EMPLOYEEDESIGNATION);
         if (resDesig) {
           row.EMPLOYEEDESIGNATION = resDesig.name;
           row.EMPLOYEEDESIGNATION_CODE = resDesig.code;
+        } else {
+          miscErrors.push(`Designation '${row.EMPLOYEEDESIGNATION}' not found in master (MISC_TYPE: 95)`);
         }
       }
 
@@ -1442,28 +1573,30 @@ exports.excelimportFinal = async function (req, res) {
         if (resBank) {
           row.BANKNAME = resBank.name;
           row.BANKNAME_CODE = resBank.code;
+        } else {
+          miscErrors.push(`Bank Name '${row.BANKNAME}' not found in master (MISC_TYPE: 8)`);
         }
       }
 
       // 3. Other Misc fields -> Store Misc_Code in EMPLOYEEMASTER
       const miscFieldsToResolve = [
-        { field: "DIVISION", type: 68 },          // Department/Division
-        { field: "SECTION", type: 81 },           // Section
-        { field: "LOCATION", type: 85 },          // Location
-        { field: "CHANNEL", type: 627 },         // Channel
-        { field: "CLUSTER", type: 626 },         // Cluster
-        { field: "EMP_SHIFT", type: 90 },         // Shift
-        { field: "PDIST", type: 2 },              // Permanent District
-        { field: "CDIST", type: 2 },              // Current District
-        { field: "PCITY", type: 1 },              // Permanent City
-        { field: "CCITY", type: 1 },              // Current City
-        { field: "Marital_Status", type: 657 },   // Marital Status
-        { field: "GRADE", type: 672 },            // Grade
-        { field: "Punch_Type", type: 662 },       // Punch Type
+        { field: "LOCATION", type: 85, label: "Location" },          // Location
+        { field: "DIVISION", type: 68, label: "Department" },        // Department/Division
+        { field: "SECTION", type: 81, label: "Section" },           // Section
+        { field: "CHANNEL", type: 627, label: "Channel" },         // Channel
+        { field: "CLUSTER", type: 626, label: "Cluster" },         // Cluster
+        { field: "EMP_SHIFT", type: 90, label: "Shift" },         // Shift
+        { field: "PDIST", type: 2, label: "Permanent District" },              // Permanent District
+        { field: "CDIST", type: 2, label: "Current District" },              // Current District
+        { field: "PCITY", type: 1, label: "Permanent City" },              // Permanent City
+        { field: "CCITY", type: 1, label: "Current City" },              // Current City
+        { field: "Marital_Status", type: 657, label: "Marital Status" },   // Marital Status
+        { field: "GRADE", type: 672, label: "Grade" },            // Grade
+        { field: "Punch_Type", type: 662, label: "Punch Type" },       // Punch Type
       ];
 
       for (const mf of miscFieldsToResolve) {
-        if (row[mf.field]) {
+        if (row[mf.field] !== null && row[mf.field] !== undefined && String(row[mf.field]).trim() !== "") {
           const resMisc = await resolveOrAddMisc(mf.type, row[mf.field]);
           if (resMisc) {
             row[`${mf.field}_NAME`] = resMisc.name;
@@ -1471,18 +1604,33 @@ exports.excelimportFinal = async function (req, res) {
             if (mf.field === "Marital_Status") {
               row.MARITALSTATUS = resMisc.name;
             }
+          } else {
+            miscErrors.push(`${mf.label} '${row[mf.field]}' not found in master (MISC_TYPE: ${mf.type})`);
           }
         }
       }
 
       // 4. pfper (PF percentage, Misc_Type: 654)
-      if (row.pfper !== null && row.pfper !== undefined && row.pfper !== "") {
+      if (row.pfper !== null && row.pfper !== undefined && String(row.pfper).trim() !== "") {
         const resPf = await resolveOrAddMisc(654, row.pfper);
         if (resPf) {
           row.pfper_NAME = resPf.name;
           const numPf = safeFloat(row.pfper);
           row.pfper = numPf !== null ? numPf : resPf.code;
+        } else {
+          miscErrors.push(`PF % '${row.pfper}' not found in master (MISC_TYPE: 654)`);
         }
+      }
+
+      // If any master lookup or auto-creation failed, SKIP this row and report reason!
+      if (miscErrors.length > 0) {
+        const allReasons = row._ifscRemark ? [...miscErrors, row._ifscRemark] : miscErrors;
+        ErroredData.push({
+          ...row,
+          EMPCODE: enteredEmpCode,
+          rejectionReasons: allReasons.join(", ")
+        });
+        continue;
       }
 
       // =======================================================================
@@ -1518,7 +1666,9 @@ exports.excelimportFinal = async function (req, res) {
             updateFields[k] = null;
             continue;
           }
-          if (typeof v === "number" && Number.isNaN(v)) {
+          if (["LOCATION", "CHANNEL", "CLUSTER", "DIVISION", "SECTION", "EMP_SHIFT", "PDIST", "CDIST", "PCITY", "CCITY", "GRADE", "Punch_Type", "RELCODE", "EmpType"].includes(k)) {
+            updateFields[k] = safeInt(v);
+          } else if (typeof v === "number" && Number.isNaN(v)) {
             updateFields[k] = null;
           } else {
             updateFields[k] = v;
@@ -1608,17 +1758,39 @@ exports.excelimportFinal = async function (req, res) {
           ENTERED_EMPCODE: enteredEmpCode,
           rejectionReasons: row._ifscRemark || null
         });
+
+        // Update in-memory caches so subsequent rows in same sheet recognize the updated employee
+        if (targetEmpCode) {
+          const updatedSnapshot = { ...oldSnapshot, ...updateFields };
+          existingByEmpCode[targetEmpCode] = updatedSnapshot;
+          existingByEmpCodeUpper[targetEmpCode.toUpperCase()] = updatedSnapshot;
+          if (row.UID_NO) {
+            const cleanUid = String(row.UID_NO).trim().replace(/\D/g, "");
+            uidOwner[cleanUid] = targetEmpCode;
+            existingByUid[cleanUid] = updatedSnapshot;
+          }
+          if (row.PANNO) {
+            const cleanPan = String(row.PANNO).trim().toUpperCase();
+            panOwner[cleanPan] = targetEmpCode;
+            existingByPan[cleanPan] = updatedSnapshot;
+          }
+          if (row.MOBILE_NO) {
+            const cleanMobile = String(row.MOBILE_NO).trim().replace(/\D/g, "");
+            mobileOwnerActive[cleanMobile] = targetEmpCode;
+            existingByMobile[cleanMobile] = updatedSnapshot;
+          }
+        }
       } else {
         // ----- INSERT PATH -----
         let empCode;
 
-        // Auto-generate code using pre-fetched GODOWN_MST sequence
-        if (rangeConfigured) {
+        // Auto-generate code using pre-fetched GODOWN_MST sequence only if not manually provided
+        if (rangeConfigured && !enteredEmpCode) {
           currentGodownRangeCode++;
           empCode = currentGodownPrefix + currentGodownRangeCode;
         }
 
-        // If RANGE_CODE/RANGE_NAME not configured in GODOWN_MST -> fall back to entered EMPCODE
+        // If RANGE_CODE/RANGE_NAME not configured in GODOWN_MST or EMPCODE manually given
         if (!empCode) {
           if (!enteredEmpCode) {
             ErroredData.push({
@@ -1630,18 +1802,71 @@ exports.excelimportFinal = async function (req, res) {
           }
 
           const candidateEmpCode = String(enteredEmpCode).trim();
+          const candidateUpper = candidateEmpCode.toUpperCase();
 
-          // Must not already exist in DB
-          if (existingByEmpCode[candidateEmpCode]) {
-            ErroredData.push({
+          // If it exists in DB, update it instead of rejecting!
+          const duplicateInDb = existingByEmpCodeUpper[candidateUpper] || existingByEmpCode[candidateEmpCode];
+          if (duplicateInDb) {
+            targetEmpCode = String(duplicateInDb.EMPCODE).trim();
+            row.EMPCODE = targetEmpCode;
+
+            // Execute update for this duplicate employee
+            const skipKeys = new Set([
+              "EMPCODE", "SRNO", "CREATED_ON", "CREATED_BY",
+              "Inserted_By", "ServerId", "Export_Type", "ENTERED_EMPCODE",
+              "Official_number", "_hadZeroMobile", "_isOfficialMobile", "_allowDuplicateMobile",
+              "EMPLOYEEDESIGNATION_CODE", "BANKNAME_CODE", "rejectionReasons"
+            ]);
+            const updateFields = {};
+            for (const [k, v] of Object.entries(row)) {
+              if (skipKeys.has(k)) continue;
+              if (k.startsWith("_") || k.endsWith("_NAME") || (k.endsWith("_CODE") && k !== "PAY_CODE")) continue;
+              if (v === null || v === undefined) {
+                if (k === "ifsc_code" && row._ifscRemark) {
+                  updateFields[k] = null;
+                } else if (k === "DOB" && row._was1900_DOB) {
+                  updateFields[k] = null;
+                } else if (k === "CURRENTJOINDATE" && row._was1900_CURRENTJOINDATE) {
+                  updateFields[k] = null;
+                }
+                continue;
+              }
+              if (k === "DOB" && (v === "1900-01-01" || v === "01/01/1900" || row._was1900_DOB)) {
+                updateFields[k] = null;
+                continue;
+              }
+              if (k === "CURRENTJOINDATE" && (v === "1900-01-01" || v === "01/01/1900" || row._was1900_CURRENTJOINDATE)) {
+                updateFields[k] = null;
+                continue;
+              }
+              if (["LOCATION", "CHANNEL", "CLUSTER", "DIVISION", "SECTION", "EMP_SHIFT", "PDIST", "CDIST", "PCITY", "CCITY", "GRADE", "Punch_Type", "RELCODE", "EmpType"].includes(k)) {
+                updateFields[k] = safeInt(v);
+              } else if (typeof v === "number" && Number.isNaN(v)) {
+                updateFields[k] = null;
+              } else {
+                updateFields[k] = v;
+              }
+            }
+
+            if (Object.keys(updateFields).length > 0) {
+              await EmployeeMaster.update(updateFields, {
+                where: { EMPCODE: targetEmpCode },
+                transaction: t,
+              });
+            }
+
+            UpdatedData.push({
               ...row,
-              EMPCODE: enteredEmpCode,
-              rejectionReasons: `EMPCODE already exists: ${candidateEmpCode}`
+              DOB: (row._was1900_DOB || row.DOB === "1900-01-01" || row.DOB === "01/01/1900") ? null : (row.DOB || null),
+              CURRENTJOINDATE: (row._was1900_CURRENTJOINDATE || row.CURRENTJOINDATE === "1900-01-01" || row.CURRENTJOINDATE === "01/01/1900") ? null : (row.CURRENTJOINDATE || null),
+              EMPCODE: targetEmpCode,
+              ENTERED_EMPCODE: enteredEmpCode,
+              rejectionReasons: row._ifscRemark || null
             });
             continue;
           }
 
-          // Must not collide with another row earlier in this same file
+          // Must not collide with another new row earlier in this same file
           if (manualEmpCodesUsedThisBatch.has(candidateEmpCode)) {
             ErroredData.push({
               ...row,
@@ -1687,6 +1912,7 @@ exports.excelimportFinal = async function (req, res) {
           DOB: (insertRow._was1900_DOB || insertRow.DOB === "1900-01-01" || insertRow.DOB === "01/01/1900") ? null : (insertRow.DOB || null),
           CURRENTJOINDATE: (insertRow._was1900_CURRENTJOINDATE || insertRow.CURRENTJOINDATE === "1900-01-01" || insertRow.CURRENTJOINDATE === "01/01/1900") ? null : (insertRow.CURRENTJOINDATE || null),
           SRNO: abcd++,
+          LOCATION: safeInt(insertRow.LOCATION),
           CHANNEL: safeInt(row.CHANNEL, 1),
           CLUSTER: safeInt(row.CLUSTER, 1),
           Export_Type: 1,
@@ -1724,7 +1950,7 @@ exports.excelimportFinal = async function (req, res) {
 
     const formatRowDatesForClient = (r) => {
       const copy = { ...r };
-      const dateKeys = ["DOB", "CURRENTJOINDATE", "DATE_OF_JONING", "DATE_OF_JOINING", "DOJ", "Date_of_Birth"];
+      const dateKeys = ["DOB", "CURRENTJOINDATE",  "DATE_OF_JONING", "DATE_OF_JOINING", "DOJ", "Date_of_Birth"];
       dateKeys.forEach(k => {
         if (copy[k] !== undefined && copy[k] !== null && copy[k] !== "") {
           const rawStr = String(copy[k]).trim();
@@ -1782,7 +2008,7 @@ exports.excelimportFinal = async function (req, res) {
   }
 };
 
-exports.importformat = async function (req, res) {
+exports.importformat = async function (req, res) {  
   const sequelize = await dbname(req, req.query.compcode);
   const flag = Number(req.query?.flag || 0);
   try {

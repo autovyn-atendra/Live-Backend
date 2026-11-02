@@ -85,6 +85,13 @@ router.get("/email/live-stream", rpaController.streamDealerEmailAutomation);
 router.post("/vynfinance/login", rpaController.triggerVynfinanceLogin);
 router.get("/vynfinance/live-stream", rpaController.streamVynfinanceAutomation);
 
+// VYNFINANCE Desktop Servers & Credential Vault Hub
+router.get("/vynfinance/servers", rpaController.listVynfinanceServers);
+router.post("/vynfinance/servers", rpaController.saveVynfinanceServer);
+router.put("/vynfinance/servers/:id", rpaController.updateVynfinanceServer);
+router.delete("/vynfinance/servers/:id", rpaController.deleteVynfinanceServer);
+router.post("/vynfinance/servers/:id/toggle", rpaController.toggleVynfinanceServer);
+
 module.exports = router;
 
 

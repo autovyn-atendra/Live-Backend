@@ -34,17 +34,19 @@ function runVynfinanceAutomation(options = {}) {
     const {
         username = "admin",
         password = "$ecure@0273",
+        rdpUsername = "atendra",
         rdpPassword = "user@123",
         dateFrom = "",
         dateUpto = "",
         submitButton = "email",
         action = "full",
+        shortcut = "Suwalka Motors Start-up",
         onLog = () => {},
     } = options;
 
     return new Promise(async (resolve, reject) => {
         try {
-            onLog(`Launching AUTOVYN-STARTUP Desktop Automation (Mode: ${action}, Submit: ${submitButton})...`, { step: 1 });
+            onLog(`Launching AUTOVYN RPA Automation (Target: ${shortcut}, Mode: ${action}, Submit: ${submitButton})...`, { step: 1 });
 
             // Execute native Windows PowerShell RPA script (Direct Desktop Icon - Zero Python)
             const psArgs = [
@@ -53,9 +55,11 @@ function runVynfinanceAutomation(options = {}) {
                 "-File", SCRIPT_PATH_PS1,
                 "-Username", username,
                 "-Password", password,
+                "-RdpUsername", rdpUsername,
                 "-RdpPassword", rdpPassword,
                 "-SubmitButton", submitButton,
                 "-Action", action,
+                "-Shortcut", shortcut,
             ];
 
             if (dateFrom) {
@@ -84,7 +88,9 @@ function runVynfinanceAutomation(options = {}) {
                     onLog(line.trim(), { raw: true });
                     if (
                         line.includes("AUTOVYN-STARTUP ICM REGISTER AUTOMATION COMPLETED") ||
-                        line.includes("VYNFINANCE ACCOUNT MODULE LOGIN COMPLETED")
+                        line.includes("VYNFINANCE ACCOUNT MODULE LOGIN COMPLETED") ||
+                        line.includes("Outstanding (Dr.) report generated") ||
+                        line.includes("QUEUE FINISHED")
                     ) {
                         isSuccess = true;
                     }

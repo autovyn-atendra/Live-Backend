@@ -954,20 +954,24 @@ async function triggerVynfinanceLogin(req, res) {
     try {
         const username = req.body?.username || "admin";
         const password = req.body?.password || "$ecure@0273";
+        const rdpUsername = req.body?.rdpUsername || "atendra";
         const rdpPassword = req.body?.rdpPassword || "user@123";
         const dateFrom = req.body?.dateFrom || "";
         const dateUpto = req.body?.dateUpto || "";
         const submitButton = req.body?.submitButton || "email";
         const action = req.body?.action || "full";
+        const shortcut = req.body?.shortcut || "AUTOVYN-STARTUP";
 
         const result = await vynfinanceService.runVynfinanceAutomation({
             username,
             password,
+            rdpUsername,
             rdpPassword,
             dateFrom,
             dateUpto,
             submitButton,
             action,
+            shortcut,
         });
 
         res.json(result);
@@ -997,26 +1001,30 @@ async function streamVynfinanceAutomation(req, res) {
     try {
         const username = req.query?.username || "admin";
         const password = req.query?.password || "$ecure@0273";
+        const rdpUsername = req.query?.rdpUsername || "atendra";
         const rdpPassword = req.query?.rdpPassword || "user@123";
         const dateFrom = req.query?.dateFrom || "";
         const dateUpto = req.query?.dateUpto || "";
         const submitButton = req.query?.submitButton || "email";
         const action = req.query?.action || "full";
+        const shortcut = req.query?.shortcut || "AUTOVYN-STARTUP";
 
-        sendStep("Initializing AUTOVYN-STARTUP RPA", `Target: AUTOVYN-STARTUP_atendra (Desktop), Mode: ${action}, Submit: ${submitButton}, User: ${username}...`);
+        sendStep("Initializing AUTOVYN RPA", `Target: ${shortcut}, Mode: ${action}, Submit: ${submitButton}, User: ${username}...`);
 
         const result = await vynfinanceService.runVynfinanceAutomation({
             username,
             password,
+            rdpUsername,
             rdpPassword,
             dateFrom,
             dateUpto,
             submitButton,
             action,
+            shortcut,
             onLog: (msg, info) => {
                 if (info && info.step) {
                     sendStep(msg, `Step ${info.step} in progress...`);
-                } else if (msg.includes("[STEP")) {
+                } else if (msg.includes("[STEP") || msg.includes("[QUEUE") || msg.includes("[RUN")) {
                     sendStep("Automation Progress", msg);
                 }
             },
@@ -1030,6 +1038,84 @@ async function streamVynfinanceAutomation(req, res) {
             res.write(`data: ${JSON.stringify({ completed: true, success: false, error: err.message })}\n\n`);
             res.end();
         }
+    }
+}
+
+/**
+ * GET /api/rpa/vynfinance/servers
+ */
+async function listVynfinanceServers(req, res) {
+    try {
+        const compCode = req.headers.compcode || req.query.compcode || req.body?.compcode || "devteam";
+        const servers = await rpaModel.getVynfinanceServers(compCode);
+        res.json({ success: true, count: servers.length, servers });
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] List Vynfinance Servers error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * POST /api/rpa/vynfinance/servers
+ */
+async function saveVynfinanceServer(req, res) {
+    try {
+        const compCode = req.headers.compcode || req.query.compcode || req.body?.compcode || "devteam";
+        const data = req.body;
+        if (!data.server_name || !data.shortcut_name) {
+            return res.status(400).json({ success: false, error: "server_name and shortcut_name are required." });
+        }
+        const newId = await rpaModel.createVynfinanceServer(data, compCode);
+        res.json({ success: true, message: "Server configuration saved successfully.", id: newId });
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Save Vynfinance Server error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * PUT /api/rpa/vynfinance/servers/:id
+ */
+async function updateVynfinanceServer(req, res) {
+    try {
+        const compCode = req.headers.compcode || req.query.compcode || req.body?.compcode || "devteam";
+        const id = parseInt(req.params.id, 10);
+        const data = req.body;
+        await rpaModel.updateVynfinanceServer(id, data, compCode);
+        res.json({ success: true, message: "Server configuration updated successfully." });
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Update Vynfinance Server error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * DELETE /api/rpa/vynfinance/servers/:id
+ */
+async function deleteVynfinanceServer(req, res) {
+    try {
+        const compCode = req.headers.compcode || req.query.compcode || req.body?.compcode || "devteam";
+        const id = parseInt(req.params.id, 10);
+        await rpaModel.deleteVynfinanceServer(id, compCode);
+        res.json({ success: true, message: "Server configuration deleted successfully." });
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Delete Vynfinance Server error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * POST /api/rpa/vynfinance/servers/:id/toggle
+ */
+async function toggleVynfinanceServer(req, res) {
+    try {
+        const compCode = req.headers.compcode || req.query.compcode || req.body?.compcode || "devteam";
+        const id = parseInt(req.params.id, 10);
+        await rpaModel.toggleVynfinanceServerActive(id, compCode);
+        res.json({ success: true, message: "Server status toggled successfully." });
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Toggle Vynfinance Server error:", err);
+        res.status(500).json({ success: false, error: err.message });
     }
 }
 
@@ -1061,6 +1147,11 @@ module.exports = {
     streamDealerEmailAutomation,
     triggerVynfinanceLogin,
     streamVynfinanceAutomation,
+    listVynfinanceServers,
+    saveVynfinanceServer,
+    updateVynfinanceServer,
+    deleteVynfinanceServer,
+    toggleVynfinanceServer,
 };
 
 

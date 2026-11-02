@@ -18,7 +18,10 @@ if "%ACTION%"=="" set ACTION=full
 set SUBMIT_BTN=%~4
 if "%SUBMIT_BTN%"=="" set SUBMIT_BTN=email
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0vynfinance_automation.ps1" -Username "admin" -Password "$ecure@0273" -RdpPassword "user@123" -DateFrom "%~1" -DateUpto "%~2" -Action "%ACTION%" -SubmitButton "%SUBMIT_BTN%"
+set SHORTCUT=%~5
+if "%SHORTCUT%"=="" set SHORTCUT=Suwalka Motors Start-up
+
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0vynfinance_automation.ps1" -Username "admin" -Password "$ecure@0273" -RdpPassword "user@123" -DateFrom "%~1" -DateUpto "%~2" -Action "%ACTION%" -SubmitButton "%SUBMIT_BTN%" -Shortcut "%SHORTCUT%"
 
 echo.
 echo Automation finished.
