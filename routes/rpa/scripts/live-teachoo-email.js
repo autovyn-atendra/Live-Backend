@@ -14,8 +14,9 @@ require("dotenv").config({ path: path.resolve(__dirname, "../../../.env") });
 const fs = require("fs");
 const { chromium } = require("playwright");
 const graphService = require("../graph.service");
+const rpaModel = require("../rpa.model");
 
-const TARGET_EMAIL = process.argv[2] || process.env.MS_ORGANIZER_EMAIL || "info@autovyn.com";
+let TARGET_EMAIL = process.argv[2] || process.env.MS_ORGANIZER_EMAIL || null;
 const TARGET_URL = process.argv[3] || "https://www.teachoo.com/login-email/1/";
 const OUTLOOK_URL = process.env.MS_OUTLOOK_URL || "https://outlook.office.com/mail/";
 const SESSION_DIR = path.resolve("D:/ERP/outlook_sessions/user_admin");
@@ -65,6 +66,14 @@ function extractOtp(text) {
 }
 
 (async () => {
+    if (!TARGET_EMAIL) {
+        TARGET_EMAIL = await rpaModel.getRpaConfig("MS_ORGANIZER_EMAIL", "devteam");
+    }
+    if (!TARGET_EMAIL) {
+        console.error("❌ CRITICAL: Target email is required. Pass as argument, configure MS_ORGANIZER_EMAIL in .env, or in Database Vault (dbo.RPA_Config).");
+        process.exit(1);
+    }
+
     cleanupStaleLocks(SESSION_DIR);
 
     console.log("[LAUNCHER] Launching Playwright Chromium with persistent Outlook profile...");

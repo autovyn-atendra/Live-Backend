@@ -8,12 +8,14 @@
  */
 
 require("dotenv").config();
+const os = require("os");
 const rpaService = require("./rpa.service");
 const rpaModel = require("./rpa.model");
 const excelService = require("./excel.service");
 
 const POLL_INTERVAL_MS = (parseInt(process.env.RPA_POLL_INTERVAL_SECONDS, 10) || 300) * 1000;
 const COMP_CODE = process.env.RPA_COMP_CODE || rpaModel.DEFAULT_COMP_CODE;
+const WORKER_ID = `${os.hostname()}-${process.pid}-${Date.now().toString(36)}`;
 
 let isRunning = false;
 let isShuttingDown = false;
@@ -39,7 +41,7 @@ async function runWorkerCycle() {
 
     isRunning = true;
     console.log(`\n================================================================`);
-    console.log(`[RPA-WORKER ${getTimestamp()}] 🔄 Starting Local-Folder RPA Cycle...`);
+    console.log(`[RPA-WORKER ${getTimestamp()}] 🔄 Starting Local-Folder RPA Cycle (Worker: ${WORKER_ID})...`);
     console.log(`================================================================`);
 
     try {
@@ -47,12 +49,22 @@ async function runWorkerCycle() {
         const dirs = excelService.ensureRpaDirectories();
         console.log(`[RPA-WORKER] Active Input Directory: ${dirs.inputDir}`);
 
-        // Step 2: Ensure database tables exist
+        // Step 2: Ensure database tables and schema migrations exist
         await rpaModel.ensureTablesExist(COMP_CODE);
 
-        // Step 3: Scan input directory for eligible .xlsx files and move them to processing
+        // Step 3: Recover any stale jobs orphaned by crashed or dead workers
         try {
-            const scanResult = await rpaService.scanLocalFolderAndCreateJobs({ compCode: COMP_CODE });
+            const recovered = await rpaModel.recoverStaleJobs(10, COMP_CODE);
+            if (recovered && recovered.length > 0) {
+                console.log(`[RPA-WORKER] ⚠️ Recovered ${recovered.length} stale job(s) from previous crashed worker sessions.`);
+            }
+        } catch (recErr) {
+            console.warn(`[RPA-WORKER] Stale job recovery notice: ${recErr.message}`);
+        }
+
+        // Step 4: Scan input directory for eligible .xlsx files and move them to processing
+        try {
+            const scanResult = await rpaService.scanLocalFolderAndCreateJobs({ compCode: COMP_CODE, workerId: WORKER_ID });
             console.log(
                 `[RPA-WORKER] Folder scan summary: Candidate files: ${scanResult.scannedFiles}, Valid jobs created: ${scanResult.createdJobs}, Duplicates: ${scanResult.skippedDuplicates}, Failed validation: ${scanResult.failedValidations}`
             );
@@ -60,35 +72,45 @@ async function runWorkerCycle() {
             console.error(`[RPA-WORKER] Folder scan error: ${scanErr.message}`);
         }
 
-        // Step 4: Find all jobs ready for ERP upload
-        const pendingJobs = await rpaModel.getJobs(
-            { status: "READY_FOR_UPLOAD", limit: 50 },
-            COMP_CODE
-        );
+        // Step 5: Atomically claim and process jobs one-by-one (Multi-worker safe)
+        let processedInCycle = 0;
+        const maxJobsPerCycle = 50;
 
-        console.log(`[RPA-WORKER] Found ${pendingJobs.rows.length} pending job(s) ready for ERP upload.`);
-
-        // Step 5: Process each pending job sequentially
-        for (const job of pendingJobs.rows) {
-            if (isShuttingDown) {
-                console.log(`[RPA-WORKER] Shutdown requested. Halting remaining job processing.`);
+        while (processedInCycle < maxJobsPerCycle && !isShuttingDown) {
+            const job = await rpaModel.claimNextJob(WORKER_ID, 600, COMP_CODE);
+            if (!job) {
+                // No more pending jobs ready for claim
                 break;
             }
 
-            console.log(`[RPA-WORKER] Processing Job #${job.Job_Id} (File: ${job.Attachment_Name})...`);
+            processedInCycle++;
+            console.log(`[RPA-WORKER] Claimed Job #${job.Job_Id} (File: ${job.Attachment_Name}, Attempt: ${job.Attempt_Count}/${job.Max_Attempts})...`);
+
+            // Start periodic heartbeat (every 25 seconds) while this job is being processed
+            const heartbeatInterval = setInterval(async () => {
+                try {
+                    await rpaModel.updateJobHeartbeat(job.Job_Id, WORKER_ID, COMP_CODE);
+                } catch (_) {}
+            }, 25000);
 
             try {
-                const outcome = await rpaService.processJob(job.Job_Id, COMP_CODE);
+                const outcome = await rpaService.processJob(job.Job_Id, COMP_CODE, WORKER_ID);
                 if (outcome.success) {
-                    console.log(`[RPA-WORKER] ✅ Job #${job.Job_Id} COMPLETED successfully: ${outcome.message}`);
-                    console.log(`[RPA-WORKER] File moved to processed: ${outcome.processedPath}`);
+                    console.log(`[RPA-WORKER] ✅ Job #${job.Job_Id} (${job.Job_Type || "EXCEL_IMPORT"}) COMPLETED successfully: ${outcome.message} (${outcome.durationMs}ms)`);
+                    if (outcome.processedPath) console.log(`[RPA-WORKER] File moved to processed: ${outcome.processedPath}`);
                 } else {
-                    console.error(`[RPA-WORKER] ❌ Job #${job.Job_Id} FAILED: ${outcome.error}`);
-                    console.log(`[RPA-WORKER] File moved to failed: ${outcome.failedPath}`);
+                    console.error(`[RPA-WORKER] ❌ Job #${job.Job_Id} (${job.Job_Type || "EXCEL_IMPORT"}) FAILED: ${outcome.error || outcome.message} (${outcome.durationMs}ms)`);
+                    if (outcome.failedPath) console.log(`[RPA-WORKER] File moved to failed: ${outcome.failedPath}`);
                 }
             } catch (jobErr) {
                 console.error(`[RPA-WORKER] ❌ Unexpected error executing Job #${job.Job_Id}:`, jobErr.message);
+            } finally {
+                clearInterval(heartbeatInterval);
             }
+        }
+
+        if (processedInCycle > 0) {
+            console.log(`[RPA-WORKER] Processed ${processedInCycle} job(s) in this cycle.`);
         }
 
         // Step 6: Optional Attendance Report Download Task
@@ -98,6 +120,7 @@ async function runWorkerCycle() {
                 const attendanceService = require("./attendance.service");
                 const attResult = await attendanceService.getAttendanceReport({
                     headless: process.env.PLAYWRIGHT_HEADLESS !== "false",
+                    compCode: COMP_CODE,
                 });
                 console.log(`[RPA-WORKER] ✅ Attendance Report downloaded: ${attResult.fileName} (${(attResult.fileSizeBytes / 1024).toFixed(1)} KB)`);
             } catch (attErr) {

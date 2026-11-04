@@ -1,6 +1,13 @@
 const express = require("express");
 const router = express.Router();
 const rpaController = require("../../routes/rpa/rpa.controller");
+const {
+    runRpaEmailScheduler,
+    runSuwalkaEmailScheduler,
+    runRanaEmailScheduler,
+    runRpaAttendanceDownloadScheduler,
+    runAllRpaSchedulers,
+} = require("../../schedular/rpaSchedular");
 
 /**
  * Authentication middleware for RPA endpoints
@@ -9,7 +16,7 @@ const rpaController = require("../../routes/rpa/rpa.controller");
  *  2. Or standard ERP authentication with compcode
  */
 function rpaAuthMiddleware(req, res, next) {
-    // Direct file download & SSE streams exempt from custom header requirement
+    // Direct file download, SSE streams & test scheduler endpoints exempt from custom header requirement
     if (
         req.path === "/attendance/file" ||
         req.path === "/whatsapp/qr" ||
@@ -17,7 +24,9 @@ function rpaAuthMiddleware(req, res, next) {
         req.path === "/outlook/live-stream" ||
         req.path === "/email/oauth/callback" ||
         req.path === "/email/live-stream" ||
-        req.path === "/vynfinance/live-stream"
+        req.path === "/vynfinance/live-stream" ||
+        req.path.startsWith("/screenshots/") ||
+        req.path.startsWith("/scheduler")
     ) {
         return next();
     }
@@ -49,6 +58,7 @@ router.get("/jobs", rpaController.getJobs);
 router.get("/jobs/:id", rpaController.getJobById);
 router.post("/jobs/scan", rpaController.scanFolder);
 router.post("/jobs/:id/retry", rpaController.retryJob);
+router.get("/screenshots/:fileName", rpaController.getScreenshot);
 
 // Attendance Report Automation
 router.get("/attendance/download", rpaController.downloadAttendance);
@@ -91,6 +101,22 @@ router.post("/vynfinance/servers", rpaController.saveVynfinanceServer);
 router.put("/vynfinance/servers/:id", rpaController.updateVynfinanceServer);
 router.delete("/vynfinance/servers/:id", rpaController.deleteVynfinanceServer);
 router.post("/vynfinance/servers/:id/toggle", rpaController.toggleVynfinanceServer);
+
+// RPA Configuration Vault Hub (Database-backed RPA Settings)
+router.get("/config", rpaController.getRpaConfigList);
+router.post("/config", rpaController.updateRpaConfig);
+
+// RPA Schedular Routes (Testable via Browser/Postman or Cron)
+router.get("/scheduler/run-email", runRpaEmailScheduler);
+router.post("/scheduler/run-email", runRpaEmailScheduler);
+router.get("/scheduler/run-suwalka", runSuwalkaEmailScheduler);
+router.post("/scheduler/run-suwalka", runSuwalkaEmailScheduler);
+router.get("/scheduler/run-rana", runRanaEmailScheduler);
+router.post("/scheduler/run-rana", runRanaEmailScheduler);
+router.get("/scheduler/run-attendance", runRpaAttendanceDownloadScheduler);
+router.post("/scheduler/run-attendance", runRpaAttendanceDownloadScheduler);
+router.get("/scheduler/run-all", runAllRpaSchedulers);
+router.post("/scheduler/run-all", runAllRpaSchedulers);
 
 module.exports = router;
 

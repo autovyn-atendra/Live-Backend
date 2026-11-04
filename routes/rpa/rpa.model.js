@@ -1,7 +1,7 @@
 const { QueryTypes } = require("sequelize");
 const { dbname } = require("../../utils/dbconfig");
 
-const DEFAULT_COMP_CODE = process.env.RPA_COMP_CODE || "devteam";
+const DEFAULT_COMP_CODE = process.env.RPA_COMP_CODE;
 
 /**
  * Get sequelize instance safely for RPA queries
@@ -71,6 +71,25 @@ async function ensureTablesExist(compCode = DEFAULT_COMP_CODE) {
             );
             CREATE NONCLUSTERED INDEX IX_RPA_Job_Logs_Job_Id ON dbo.RPA_Job_Logs(Job_Id, Created_At DESC);
         END;
+
+        -- Ensure modern queue lease and unified audit columns exist in dbo.RPA_Jobs
+        IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('dbo.RPA_Jobs') AND name = 'Job_Type')
+            ALTER TABLE dbo.RPA_Jobs ADD Job_Type VARCHAR(50) NOT NULL DEFAULT 'EXCEL_IMPORT';
+
+        IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('dbo.RPA_Jobs') AND name = 'Server_Id')
+            ALTER TABLE dbo.RPA_Jobs ADD Server_Id INT NULL;
+
+        IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('dbo.RPA_Jobs') AND name = 'Worker_Id')
+            ALTER TABLE dbo.RPA_Jobs ADD Worker_Id NVARCHAR(100) NULL;
+
+        IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('dbo.RPA_Jobs') AND name = 'Lock_Time')
+            ALTER TABLE dbo.RPA_Jobs ADD Lock_Time DATETIME2 NULL;
+
+        IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('dbo.RPA_Jobs') AND name = 'Heartbeat_At')
+            ALTER TABLE dbo.RPA_Jobs ADD Heartbeat_At DATETIME2 NULL;
+
+        IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('dbo.RPA_Jobs') AND name = 'Duration_Ms')
+            ALTER TABLE dbo.RPA_Jobs ADD Duration_Ms BIGINT NULL;
     `;
     await sequelize.query(createJobsTableSql);
     return true;
@@ -136,6 +155,9 @@ async function createJob(jobData, compCode = DEFAULT_COMP_CODE) {
             File_Size_Bytes,
             File_Hash,
             Status,
+            Job_Type,
+            Server_Id,
+            Worker_Id,
             Attempt_Count,
             Max_Attempts,
             Error_Details,
@@ -155,6 +177,9 @@ async function createJob(jobData, compCode = DEFAULT_COMP_CODE) {
             :fileSizeBytes,
             :fileHash,
             :status,
+            :jobType,
+            :serverId,
+            :workerId,
             :attemptCount,
             :maxAttempts,
             :errorDetails,
@@ -166,15 +191,18 @@ async function createJob(jobData, compCode = DEFAULT_COMP_CODE) {
 
     const replacements = {
         compCode: compCode || DEFAULT_COMP_CODE,
-        messageId,
+        messageId: messageId || null,
         attachmentId: jobData.attachmentId || null,
-        senderEmail,
+        senderEmail: senderEmail || null,
         emailSubject: jobData.emailSubject || "Local Folder Ingestion",
-        attachmentName,
-        filePath: jobData.filePath,
+        attachmentName: attachmentName || null,
+        filePath: jobData.filePath || null,
         fileSizeBytes: jobData.fileSizeBytes || null,
         fileHash: jobData.fileHash || null,
         status: jobData.status || "READY_FOR_UPLOAD",
+        jobType: jobData.jobType || "EXCEL_IMPORT",
+        serverId: jobData.serverId || null,
+        workerId: jobData.workerId || null,
         attemptCount: jobData.attemptCount || 0,
         maxAttempts: jobData.maxAttempts || 3,
         errorDetails: jobData.errorDetails || null,
@@ -244,23 +272,184 @@ async function getJobs({ status, search, limit = 20, offset = 0 }, compCode = DE
 }
 
 /**
+ * Atomically claim the next eligible pending job for a specific worker.
+ * Uses SQL Server UPDLOCK and READPAST to prevent duplicate processing by concurrent workers.
+ */
+async function claimNextJob(workerId = "worker-default", lockTimeoutSeconds = 600, compCode = DEFAULT_COMP_CODE) {
+    const sequelize = await getSequelize(compCode);
+    await ensureTablesExist(compCode);
+
+    // Prevent Linux workers from claiming Windows Desktop (RemoteApp) automation jobs
+    const isLinux = os.platform() !== "win32";
+    const platformFilter = isLinux ? "AND (Job_Type IS NULL OR Job_Type != 'VYNFINANCE_DESKTOP')" : "";
+
+    const sql = `
+        WITH NextJob AS (
+            SELECT TOP 1 *
+            FROM dbo.RPA_Jobs WITH (UPDLOCK, READPAST)
+            WHERE (Status IN ('READY_FOR_UPLOAD', 'PENDING')
+               OR (Status = 'UPLOADING' AND Heartbeat_At < DATEADD(SECOND, 0 - :lockTimeoutSeconds, SYSUTCDATETIME()) AND Attempt_Count < Max_Attempts))
+               ${platformFilter}
+            ORDER BY Created_At ASC
+        )
+        UPDATE NextJob
+        SET Status = 'UPLOADING',
+            Worker_Id = :workerId,
+            Lock_Time = SYSUTCDATETIME(),
+            Heartbeat_At = SYSUTCDATETIME(),
+            Started_At = COALESCE(Started_At, SYSUTCDATETIME()),
+            Attempt_Count = Attempt_Count + 1,
+            Updated_At = SYSUTCDATETIME()
+        OUTPUT INSERTED.*;
+    `;
+
+    const result = await sequelize.query(sql, {
+        replacements: { workerId, lockTimeoutSeconds },
+        type: QueryTypes.UPDATE,
+    });
+
+    return result?.[0]?.[0] || (Array.isArray(result[0]) ? result[0][0] : null) || null;
+}
+
+/**
+ * Update worker heartbeat for a currently executing job
+ */
+async function updateJobHeartbeat(jobId, workerId = null, compCode = DEFAULT_COMP_CODE) {
+    const sequelize = await getSequelize(compCode);
+    const sql = `
+        UPDATE dbo.RPA_Jobs
+        SET Heartbeat_At = SYSUTCDATETIME(),
+            Updated_At = SYSUTCDATETIME()
+        WHERE Job_Id = :jobId
+          AND Status = 'UPLOADING'
+          AND (Worker_Id = :workerId OR :workerId IS NULL)
+    `;
+    await sequelize.query(sql, { replacements: { jobId, workerId: workerId || null } });
+    return true;
+}
+
+/**
+ * Recover stale or abandoned jobs that were locked by a crashed worker
+ */
+async function recoverStaleJobs(staleMinutes = 10, compCode = DEFAULT_COMP_CODE) {
+    const sequelize = await getSequelize(compCode);
+    await ensureTablesExist(compCode);
+
+    const sql = `
+        UPDATE dbo.RPA_Jobs
+        SET Status = CASE 
+                        WHEN Attempt_Count >= Max_Attempts THEN 'FAILED'
+                        ELSE 'READY_FOR_UPLOAD'
+                     END,
+            Error_Details = CONCAT(COALESCE(Error_Details, ''), ' [STALE_RECOVERED: Worker heartbeat lost]'),
+            Worker_Id = NULL,
+            Lock_Time = NULL,
+            Heartbeat_At = NULL,
+            Updated_At = SYSUTCDATETIME()
+        OUTPUT INSERTED.Job_Id, INSERTED.Status, INSERTED.Attempt_Count
+        WHERE Status = 'UPLOADING'
+          AND (Heartbeat_At IS NULL OR Heartbeat_At < DATEADD(MINUTE, 0 - :staleMinutes, SYSUTCDATETIME()))
+    `;
+
+    const recovered = await sequelize.query(sql, {
+        replacements: { staleMinutes },
+        type: QueryTypes.SELECT,
+    });
+    return recovered || [];
+}
+
+/**
+ * Acquire exclusive lock for desktop automation (prevents multiple RDP tasks on the same screen)
+ */
+async function acquireDesktopLock(lockName = "AUTOVYN_DESKTOP_RPA", workerId = "default", ttlSeconds = 600, compCode = DEFAULT_COMP_CODE) {
+    await ensureRpaConfigTable(compCode);
+    const sequelize = await getSequelize(compCode);
+    const lockKey = `LOCK_${lockName}`;
+
+    const sql = `
+        DECLARE @now DATETIME2 = SYSUTCDATETIME();
+        DECLARE @existingValue NVARCHAR(MAX);
+        DECLARE @updatedAt DATETIME2;
+
+        SELECT @existingValue = Config_Value, @updatedAt = Updated_At
+        FROM dbo.RPA_Config WITH (UPDLOCK)
+        WHERE Config_Key = :lockKey;
+
+        IF @existingValue IS NULL OR @updatedAt < DATEADD(SECOND, 0 - :ttlSeconds, @now)
+        BEGIN
+            IF @existingValue IS NULL
+                INSERT INTO dbo.RPA_Config (Config_Key, Config_Value, Description, Updated_At)
+                VALUES (:lockKey, :workerId, 'Desktop RPA Mutex Lock', @now);
+            ELSE
+                UPDATE dbo.RPA_Config
+                SET Config_Value = :workerId, Updated_At = @now
+                WHERE Config_Key = :lockKey;
+
+            SELECT 1 AS Acquired;
+        END
+        ELSE IF @existingValue = :workerId
+        BEGIN
+            UPDATE dbo.RPA_Config SET Updated_At = @now WHERE Config_Key = :lockKey;
+            SELECT 1 AS Acquired;
+        END
+        ELSE
+        BEGIN
+            SELECT 0 AS Acquired;
+        END;
+    `;
+
+    const res = await sequelize.query(sql, {
+        replacements: { lockKey, workerId, ttlSeconds },
+        type: QueryTypes.SELECT,
+    });
+
+    return Boolean(res?.[0]?.Acquired === 1);
+}
+
+/**
+ * Release exclusive lock for desktop automation
+ */
+async function releaseDesktopLock(lockName = "AUTOVYN_DESKTOP_RPA", workerId = "default", compCode = DEFAULT_COMP_CODE) {
+    try {
+        await ensureRpaConfigTable(compCode);
+        const sequelize = await getSequelize(compCode);
+        const lockKey = `LOCK_${lockName}`;
+        const sql = `
+            DELETE FROM dbo.RPA_Config
+            WHERE Config_Key = :lockKey
+              AND (Config_Value = :workerId OR :workerId IS NULL)
+        `;
+        await sequelize.query(sql, { replacements: { lockKey, workerId } });
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+/**
  * Atomically lock a job for processing to prevent duplicate or overlapping executions
  */
-async function acquireJobForProcessing(jobId, compCode = DEFAULT_COMP_CODE) {
+async function acquireJobForProcessing(jobId, compCode = DEFAULT_COMP_CODE, workerId = null) {
     const sequelize = await getSequelize(compCode);
     const sql = `
         UPDATE dbo.RPA_Jobs
         SET Status = 'UPLOADING',
-            Started_At = SYSUTCDATETIME(),
-            Attempt_Count = Attempt_Count + 1,
+            Worker_Id = COALESCE(:workerId, Worker_Id),
+            Lock_Time = SYSUTCDATETIME(),
+            Heartbeat_At = SYSUTCDATETIME(),
+            Started_At = COALESCE(Started_At, SYSUTCDATETIME()),
+            Attempt_Count = CASE WHEN Status = 'UPLOADING' THEN Attempt_Count ELSE Attempt_Count + 1 END,
             Updated_At = SYSUTCDATETIME()
         OUTPUT INSERTED.*
         WHERE Job_Id = :jobId
-          AND Status IN ('READY_FOR_UPLOAD', 'FAILED')
-          AND Attempt_Count < Max_Attempts
+          AND (
+              Status IN ('READY_FOR_UPLOAD', 'FAILED', 'PENDING')
+              OR (Status = 'UPLOADING' AND (Worker_Id = :workerId OR Worker_Id IS NULL OR :workerId IS NULL))
+          )
+          AND Attempt_Count <= Max_Attempts
     `;
     const updated = await sequelize.query(sql, {
-        replacements: { jobId },
+        replacements: { jobId, workerId: workerId || null },
         type: QueryTypes.UPDATE,
     });
 
@@ -287,6 +476,14 @@ async function updateJobStatus(jobId, updates, compCode = DEFAULT_COMP_CODE) {
     if (updates.completedAt !== undefined) {
         setClauses.push("Completed_At = :completedAt");
         replacements.completedAt = updates.completedAt;
+    }
+    if (updates.durationMs !== undefined) {
+        setClauses.push("Duration_Ms = :durationMs");
+        replacements.durationMs = updates.durationMs;
+    }
+    if (updates.workerId !== undefined) {
+        setClauses.push("Worker_Id = :workerId");
+        replacements.workerId = updates.workerId;
     }
     if (updates.errorDetails !== undefined) {
         setClauses.push("Error_Details = :errorDetails");
@@ -602,6 +799,51 @@ async function getVynfinanceServerById(id, compCode = DEFAULT_COMP_CODE) {
     return rows[0] || null;
 }
 
+/**
+ * Find VYNFINANCE server by ID or Shortcut / Name
+ */
+async function getVynfinanceServerByShortcutOrId(shortcutOrId, compCode = DEFAULT_COMP_CODE) {
+    if (!shortcutOrId) return null;
+    await ensureVynfinanceServersTable(compCode);
+    const sequelize = await getSequelize(compCode);
+
+    if (/^\d+$/.test(String(shortcutOrId).trim())) {
+        const byId = await getVynfinanceServerById(Number(shortcutOrId), compCode);
+        if (byId) return byId;
+    }
+
+    const target = String(shortcutOrId).trim().toLowerCase();
+    const targetClean = target.replace(/\.rdp$/i, "");
+
+    const sql = `
+        SELECT TOP 1 * FROM dbo.RPA_Vynfinance_Servers
+        WHERE LOWER(LTRIM(RTRIM(shortcut_name))) = :target
+           OR LOWER(LTRIM(RTRIM(REPLACE(shortcut_name, '.rdp', '')))) = :targetClean
+           OR LOWER(LTRIM(RTRIM(server_name))) LIKE :targetLike
+        ORDER BY is_active DESC, execution_order ASC, id ASC
+    `;
+    const rows = await sequelize.query(sql, {
+        replacements: { target, targetClean, targetLike: `%${targetClean}%` },
+        type: QueryTypes.SELECT,
+    });
+    return rows[0] || null;
+}
+
+async function getVynfinanceServerByIp(serverIp, compCode = DEFAULT_COMP_CODE) {
+    if (!serverIp || !serverIp.trim()) return null;
+    await ensureVynfinanceServersTable(compCode);
+    const sequelize = await getSequelize(compCode);
+    const sql = `
+        SELECT TOP 1 * FROM dbo.RPA_Vynfinance_Servers 
+        WHERE LOWER(LTRIM(RTRIM(server_ip))) = LOWER(:serverIp)
+    `;
+    const rows = await sequelize.query(sql, { 
+        replacements: { serverIp: serverIp.trim() }, 
+        type: QueryTypes.SELECT 
+    });
+    return rows[0] || null;
+}
+
 async function createVynfinanceServer(data, compCode = DEFAULT_COMP_CODE) {
     await ensureVynfinanceServersTable(compCode);
     const sequelize = await getSequelize(compCode);
@@ -696,6 +938,112 @@ async function toggleVynfinanceServerActive(id, compCode = DEFAULT_COMP_CODE) {
     return true;
 }
 
+async function updateVynfinanceServerRunStatus(id, status, errorLog = null, compCode = DEFAULT_COMP_CODE) {
+    await ensureVynfinanceServersTable(compCode);
+    const sequelize = await getSequelize(compCode);
+    const sql = `
+        UPDATE dbo.RPA_Vynfinance_Servers
+        SET last_run_at = SYSUTCDATETIME(),
+            last_run_status = :status,
+            last_error_log = :errorLog,
+            updated_at = SYSUTCDATETIME()
+        WHERE id = :id
+    `;
+    await sequelize.query(sql, { 
+        replacements: { 
+            id, 
+            status: status ? String(status).slice(0, 50) : "COMPLETED", 
+            errorLog: errorLog ? String(errorLog).slice(0, 4000) : null 
+        } 
+    });
+    return true;
+}
+
+/**
+ * Ensure RPA_Config table exists in target database
+ */
+async function ensureRpaConfigTable(compCode = DEFAULT_COMP_CODE) {
+    const sequelize = await getSequelize(compCode);
+    const sql = `
+        IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'RPA_Config' AND type = 'U')
+        BEGIN
+            CREATE TABLE dbo.RPA_Config (
+                Config_Key NVARCHAR(100) NOT NULL,
+                Config_Value NVARCHAR(MAX) NOT NULL,
+                Description NVARCHAR(255) NULL,
+                Updated_At DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+                CONSTRAINT PK_RPA_Config PRIMARY KEY CLUSTERED (Config_Key ASC)
+            );
+        END;
+    `;
+    await sequelize.query(sql);
+    return true;
+}
+
+/**
+ * Get config value from Database (dbo.RPA_Config).
+ * Falls back to process.env if not found in database.
+ */
+async function getRpaConfig(key, compCode = DEFAULT_COMP_CODE, fallback = null) {
+    if (!key) return fallback;
+    try {
+        await ensureRpaConfigTable(compCode);
+        const sequelize = await getSequelize(compCode);
+        const sql = `SELECT Config_Value FROM dbo.RPA_Config WHERE Config_Key = :key`;
+        const rows = await sequelize.query(sql, {
+            replacements: { key },
+            type: QueryTypes.SELECT,
+        });
+        if (rows && rows.length > 0 && rows[0].Config_Value !== null && rows[0].Config_Value !== undefined) {
+            return rows[0].Config_Value;
+        }
+    } catch (err) {
+        console.warn(`[RPA-MODEL] Failed to read RPA_Config for key '${key}':`, err.message);
+    }
+    if (process.env[key] !== undefined && process.env[key] !== "") {
+        return process.env[key];
+    }
+    return fallback;
+}
+
+/**
+ * Set config value in Database (dbo.RPA_Config)
+ */
+async function setRpaConfig(key, value, description = null, compCode = DEFAULT_COMP_CODE) {
+    if (!key) return false;
+    await ensureRpaConfigTable(compCode);
+    const sequelize = await getSequelize(compCode);
+    const sql = `
+        IF EXISTS (SELECT 1 FROM dbo.RPA_Config WHERE Config_Key = :key)
+        BEGIN
+            UPDATE dbo.RPA_Config
+            SET Config_Value = :value,
+                Description = COALESCE(:description, Description),
+                Updated_At = SYSUTCDATETIME()
+            WHERE Config_Key = :key;
+        END
+        ELSE
+        BEGIN
+            INSERT INTO dbo.RPA_Config (Config_Key, Config_Value, Description, Updated_At)
+            VALUES (:key, :value, :description, SYSUTCDATETIME());
+        END;
+    `;
+    await sequelize.query(sql, {
+        replacements: { key, value: String(value), description },
+    });
+    return true;
+}
+
+/**
+ * Get all config entries from Database (dbo.RPA_Config)
+ */
+async function getAllRpaConfig(compCode = DEFAULT_COMP_CODE) {
+    await ensureRpaConfigTable(compCode);
+    const sequelize = await getSequelize(compCode);
+    const sql = `SELECT Config_Key, Config_Value, Description, Updated_At FROM dbo.RPA_Config ORDER BY Config_Key ASC`;
+    return await sequelize.query(sql, { type: QueryTypes.SELECT });
+}
+
 module.exports = {
     DEFAULT_COMP_CODE,
     getSequelize,
@@ -705,6 +1053,11 @@ module.exports = {
     createJob,
     getJobById,
     getJobs,
+    claimNextJob,
+    updateJobHeartbeat,
+    recoverStaleJobs,
+    acquireDesktopLock,
+    releaseDesktopLock,
     acquireJobForProcessing,
     updateJobStatus,
     logJobEvent,
@@ -720,9 +1073,15 @@ module.exports = {
     ensureVynfinanceServersTable,
     getVynfinanceServers,
     getVynfinanceServerById,
+    getVynfinanceServerByIp,
+    getVynfinanceServerByShortcutOrId,
     createVynfinanceServer,
     updateVynfinanceServer,
     deleteVynfinanceServer,
     toggleVynfinanceServerActive,
+    updateVynfinanceServerRunStatus,
+    ensureRpaConfigTable,
+    getRpaConfig,
+    setRpaConfig,
+    getAllRpaConfig,
 };
-

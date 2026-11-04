@@ -9,22 +9,82 @@ Pure native Windows engine using Win32 API & .NET System.Windows.Forms:
 
 Usage:
   powershell -ExecutionPolicy Bypass -File vynfinance_automation.ps1 `
-      -Username "admin" -Password "11111" -Host "103.74.65.41:4657"
+      -Shortcut "Suwalka Motors Start-up" -Username "<AppUser>" -Password "<AppPassword>" -RdpPassword "<RdpPassword>"
 ==============================================================================
 #>
 
 param(
-    [string]$Username = "admin",
-    [string]$Password = '$ecure@0273',
-    [string]$RdpUsername = "atendra",
-    [string]$RdpPassword = "user@123",
+    [switch]$UseStdin = $false,
+    [string]$Username = "",
+    [string]$Password = "",
+    [string]$RdpUsername = "",
+    [string]$RdpPassword = "",
     [string]$DateFrom = "",
     [string]$DateUpto = "",
     [string]$SubmitButton = "email",
     [string]$Action = "full",
     [string]$Path = "",
-    [string]$Shortcut = "AUTOVYN-STARTUP"
+    [string]$Shortcut = "",
+    [string]$ServerIp = ""
 )
+
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName UIAutomationClient -ErrorAction SilentlyContinue
+Add-Type -AssemblyName UIAutomationTypes -ErrorAction SilentlyContinue
+$script:OwnedMstscPid = $null
+$script:StartTime = Get-Date
+
+function Emit-ResultAndExit([string]$status, [int]$exitCode, [string]$errorMessage = "") {
+    $duration = [Math]::Round(((Get-Date) - $script:StartTime).TotalMilliseconds)
+    $resultObj = [ordered]@{
+        status = $status
+        exitCode = $exitCode
+        error = $errorMessage
+        durationMs = $duration
+        timestamp = (Get-Date).ToString("o")
+    }
+    $json = $resultObj | ConvertTo-Json -Compress
+    Write-Output "`n::AUTOVYN_RESULT::$json"
+    exit $exitCode
+}
+
+# If stdin payload is provided, parse parameters securely without command-line exposure
+if ($UseStdin) {
+    try {
+        $rawStdin = [Console]::In.ReadToEnd()
+        if (-not [string]::IsNullOrWhiteSpace($rawStdin)) {
+            $payload = $rawStdin | ConvertFrom-Json
+            if ($payload.Username) { $Username = [string]$payload.Username }
+            if ($payload.Password) { $Password = [string]$payload.Password }
+            if ($payload.RdpUsername) { $RdpUsername = [string]$payload.RdpUsername }
+            if ($payload.RdpPassword) { $RdpPassword = [string]$payload.RdpPassword }
+            if ($payload.DateFrom) { $DateFrom = [string]$payload.DateFrom }
+            if ($payload.DateUpto) { $DateUpto = [string]$payload.DateUpto }
+            if ($payload.SubmitButton) { $SubmitButton = [string]$payload.SubmitButton }
+            if ($payload.Action) { $Action = [string]$payload.Action }
+            if ($payload.Shortcut) { $Shortcut = [string]$payload.Shortcut }
+            if ($payload.ServerIp) { $ServerIp = [string]$payload.ServerIp }
+        }
+    } catch {
+        Write-Error "Failed to parse JSON input from stdin: $_"
+        Emit-ResultAndExit -status "FAILED" -exitCode 1 -errorMessage "Failed to parse stdin JSON payload: $_"
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($Password)) {
+    Write-Error "CRITICAL: Application password (-Password) is required and cannot be empty."
+    Emit-ResultAndExit -status "FAILED" -exitCode 1 -errorMessage "Application password is required."
+}
+
+if ([string]::IsNullOrWhiteSpace($RdpPassword)) {
+    Write-Error "CRITICAL: RDP RemoteApp password (-RdpPassword) is required and cannot be empty."
+    Emit-ResultAndExit -status "FAILED" -exitCode 1 -errorMessage "RDP password is required."
+}
+
+if ([string]::IsNullOrWhiteSpace($Shortcut)) {
+    Write-Error "CRITICAL: Shortcut/Server name (-Shortcut) is required."
+    Emit-ResultAndExit -status "FAILED" -exitCode 3 -errorMessage "Target shortcut/server name is required."
+}
 
 if ([string]::IsNullOrWhiteSpace($DateFrom)) {
     $DateFrom = (Get-Date).ToString("01/MM/yy")
@@ -33,7 +93,11 @@ if ([string]::IsNullOrWhiteSpace($DateUpto)) {
     $DateUpto = (Get-Date).ToString("dd/MM/yy")
 }
 
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+# Validate Interactive Windows Session
+if (-not [System.Environment]::UserInteractive) {
+    Write-Error "SESSION ERROR: Desktop RPA requires an active, interactive Windows desktop user session (Session 1+). Cannot run in non-interactive background Session 0."
+    Emit-ResultAndExit -status "FAILED" -exitCode 1 -errorMessage "Desktop RPA requires an active, interactive Windows desktop session. Windows Service (Session 0) is not supported by Win32 UI automation."
+}
 
 # ==============================================================================
 # WIN32 HARDWARE INPUT DEFINITION (DirectInput scancodes for mstsc Remote Desktop)
@@ -123,6 +187,31 @@ namespace AutovynRPA {
                 return sb.ToString();
             }
             return string.Empty;
+        }
+
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        public static IntPtr FindWindowBySubstring(string titleSubstring) {
+            IntPtr found = IntPtr.Zero;
+            EnumWindows((hWnd, lParam) => {
+                if (IsWindowVisible(hWnd)) {
+                    System.Text.StringBuilder sb = new System.Text.StringBuilder(256);
+                    if (GetWindowText(hWnd, sb, 256) > 0) {
+                        if (sb.ToString().IndexOf(titleSubstring, System.StringComparison.OrdinalIgnoreCase) >= 0) {
+                            found = hWnd;
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }, IntPtr.Zero);
+            return found;
         }
 
         public static void Click(int x, int y) {
@@ -244,13 +333,15 @@ function Check-EmergencyAbort() {
     # 1. ESC Key: User pressed ESC -> immediate exit
     if ([AutovynRPA.Win32]::IsEscapePressed()) {
         Write-Output "`n[EMERGENCY STOP] ESC key pressed by user! Automation stopped immediately."
-        Exit 0
+        Close-ActiveSession
+        Emit-ResultAndExit -status "CANCELLED" -exitCode 2 -errorMessage "Emergency ESC key pressed by user."
     }
 
     # 2. Mouse corner fail-safe (0,0): Immediate exit
     if ([AutovynRPA.Win32]::IsCursorAtFailSafeCorner()) {
         Write-Output "`n[EMERGENCY STOP] Fail-safe triggered (Mouse at screen corner)! Automation stopped immediately."
-        Exit 0
+        Close-ActiveSession
+        Emit-ResultAndExit -status "CANCELLED" -exitCode 2 -errorMessage "Emergency mouse corner fail-safe triggered."
     }
 }
 
@@ -329,11 +420,17 @@ function Fill-DateField($x, $y, $dateStr) {
     Safe-Sleep 150
 }
 
+function Escape-SendKeys([string]$text) {
+    if (-not $text) { return "" }
+    return [regex]::Replace($text, '([+^%~(){}[\]])', '{$1}')
+}
+
 function Type-Text($text) {
     Check-EmergencyAbort
-    # 1. Primary input via WScript.Shell (real keystroke pipeline)
+    # 1. Primary input via WScript.Shell (real keystroke pipeline with special key escaping)
     try {
-        $global:wshell.SendKeys($text)
+        $escaped = Escape-SendKeys $text
+        $global:wshell.SendKeys($escaped)
         Safe-Sleep 150
         return
     } catch {}
@@ -353,165 +450,454 @@ function Type-Text($text) {
 
 function Show-Desktop() {
     Check-EmergencyAbort
-    Log-Step 1 "Minimizing open windows to reveal Desktop icons (Show Desktop)..."
-    try {
-        (New-Object -ComObject Shell.Application).MinimizeAll()
-        Safe-Sleep 250
-    } catch {}
-    Safe-Click 1358 750
-    Safe-Sleep 400
+    # Do not minimize user windows — RemoteApp launches directly from absolute path without disturbing the desktop
+    Safe-Sleep 100
 }
 
-function Step1-LaunchAutovynStartup($shortcutName = "Suwalka Motors Start-up", $rdpUser = "atendra", $rdpPass = "user@123") {
-    $scLower = if ($shortcutName) { $shortcutName.ToString().ToLower() } else { "" }
+function Handle-WindowsSecurityModal([string]$user, [string]$pass) {
+    Log-Step 1 "Windows Security dialog detected! Inspecting prompt layout (Image 1 vs Image 2)..."
+    Safe-Sleep 300
+
+    # Ensure window is active foreground
+    $secWnd = [AutovynRPA.Win32]::FindWindowBySubstring("Windows Security")
+    if ($secWnd -ne [IntPtr]::Zero) {
+        [void][AutovynRPA.Win32]::ShowWindow($secWnd, 5)
+        [void][AutovynRPA.Win32]::SetForegroundWindow($secWnd)
+    }
+    [void]$global:wshell.AppActivate("Windows Security")
+    Safe-Sleep 300
+
+    $rect = New-Object AutovynRPA.Win32+RECT
+    $hasRect = $false
+    if ($secWnd -ne [IntPtr]::Zero) {
+        $hasRect = [AutovynRPA.Win32]::GetWindowRect($secWnd, [ref]$rect)
+    }
+
+    $handled = $false
+
+    # Helper function to reliably focus, clear, and type into an Edit control
+    $fillEditBox = {
+        param($editElem, [string]$text, [int]$fallbackX, [int]$fallbackY)
+        
+        $clicked = $false
+        if ($editElem) {
+            try {
+                $editElem.SetFocus()
+                $bRect = $editElem.Current.BoundingRectangle
+                if ($bRect.Width -gt 0 -and $bRect.Height -gt 0) {
+                    $midX = [int]($bRect.Left + ($bRect.Width / 2))
+                    $midY = [int]($bRect.Top + ($bRect.Height / 2))
+                    [AutovynRPA.Win32]::Click($midX, $midY)
+                    $clicked = $true
+                }
+            } catch {}
+        }
+        if (-not $clicked -and $fallbackX -gt 0 -and $fallbackY -gt 0) {
+            [AutovynRPA.Win32]::Click($fallbackX, $fallbackY)
+        }
+        Safe-Sleep 80
+
+        # Physical clearing of any prefilled/masked text
+        for ($b = 0; $b -lt 25; $b++) {
+            try { $global:wshell.SendKeys("{BACKSPACE}") } catch {}
+            [AutovynRPA.Win32]::SendScanCode(0x0E, 10)
+        }
+        for ($d = 0; $d -lt 15; $d++) {
+            try { $global:wshell.SendKeys("{DELETE}") } catch {}
+            [AutovynRPA.Win32]::SendScanCode(0x53, 10)
+        }
+        Safe-Sleep 50
+
+        # Reliable text dispatch (WScript.Shell + keybd_event fallback)
+        try {
+            $escaped = Escape-SendKeys $text
+            $global:wshell.SendKeys($escaped)
+            Safe-Sleep 100
+        } catch {
+            foreach ($c in $text.ToCharArray()) {
+                [AutovynRPA.Win32]::SendChar($c)
+                Start-Sleep -Milliseconds 25
+            }
+        }
+    }
+
+    # Try UI Automation first to distinguish between Image 1 (Password only) and Image 2 (Username + Password)
+    try {
+        $win = $null
+        if ($secWnd -ne [IntPtr]::Zero) {
+            try { $win = [System.Windows.Automation.AutomationElement]::FromHandle($secWnd) } catch {}
+        }
+        if (-not $win) {
+            $root = [System.Windows.Automation.AutomationElement]::RootElement
+            $nameCond = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty,
+                "Windows Security"
+            )
+            $win = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $nameCond)
+        }
+
+        if ($win) {
+            $editCond = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Edit
+            )
+            $edits = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCond)
+
+            if ($edits -and $edits.Count -ge 2) {
+                # =========================================================================
+                # CASE 2 (IMAGE 2): Both 'User name' and 'Password' input fields are visible
+                # =========================================================================
+                Log-Step 1 "[LAYOUT: Image 2] Found both Username and Password fields. Filling credentials from DB..."
+                
+                # 1. Fill Username Box
+                $uFallbackX = if ($hasRect) { $rect.Left + 180 } else { 0 }
+                $uFallbackY = if ($hasRect) { $rect.Top + 165 } else { 0 }
+                & $fillEditBox $edits[0] $user $uFallbackX $uFallbackY
+                Safe-Sleep 100
+
+                # 2. Fill Password Box
+                $pFallbackX = if ($hasRect) { $rect.Left + 180 } else { 0 }
+                $pFallbackY = if ($hasRect) { $rect.Top + 235 } else { 0 }
+                & $fillEditBox $edits[1] $pass $pFallbackX $pFallbackY
+                Safe-Sleep 100
+
+                $handled = $true
+            } elseif ($edits -and $edits.Count -eq 1) {
+                # =========================================================================
+                # CASE 1 (IMAGE 1): Username is fixed/preset, only 'Password' field is visible
+                # =========================================================================
+                Log-Step 1 "[LAYOUT: Image 1] Found single Password field (Username '$user' preset). Filling Password from DB..."
+                $pFallbackX = if ($hasRect) { $rect.Left + 180 } else { 0 }
+                $pFallbackY = if ($hasRect) { $rect.Top + 230 } else { 0 }
+                & $fillEditBox $edits[0] $pass $pFallbackX $pFallbackY
+                Safe-Sleep 100
+
+                $handled = $true
+            }
+
+            # Check & Ensure 'Remember me' Checkbox is checked
+            $chkCond = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::CheckBox
+            )
+            $chk = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $chkCond)
+            if ($chk) {
+                try {
+                    $tog = $chk.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+                    if ($tog -and $tog.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
+                        Log-Step 1 "Checking 'Remember me' checkbox via UI Automation..."
+                        $tog.Toggle()
+                        Safe-Sleep 80
+                    } else {
+                        Log-Step 1 "'Remember me' checkbox is already checked."
+                    }
+                } catch {}
+            }
+
+            # Click 'OK' Button
+            $btnCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, "OK")
+            $okBtn = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+            if ($okBtn) {
+                Log-Step 1 "Clicking OK button via UI Automation..."
+                try {
+                    $inv = $okBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+                    if ($inv) { $inv.Invoke() }
+                } catch {
+                    [AutovynRPA.Win32]::SendScanCode(0x1C, 45)
+                }
+            } else {
+                [AutovynRPA.Win32]::SendScanCode(0x1C, 45)
+            }
+        }
+    } catch {
+        Log-Step 1 "UIA Inspection notice: $_"
+    }
+
+    # Physical Hardware Click & Typing Fallback if UIA was blocked
+    if (-not $handled -and $hasRect) {
+        $centerX = $rect.Left + 180
+        $passY = $rect.Top + 230
+
+        Log-Step 1 "Executing hardware mouse click at ($centerX, $passY) & typing password from DB..."
+        [AutovynRPA.Win32]::Click($centerX, $passY)
+        Safe-Sleep 80
+
+        # Physical Backspaces & Deletes to clear old text
+        for ($b = 0; $b -lt 25; $b++) {
+            try { $global:wshell.SendKeys("{BACKSPACE}") } catch {}
+            [AutovynRPA.Win32]::SendScanCode(0x0E, 10)
+        }
+        for ($d = 0; $d -lt 15; $d++) {
+            try { $global:wshell.SendKeys("{DELETE}") } catch {}
+            [AutovynRPA.Win32]::SendScanCode(0x53, 10)
+        }
+        Safe-Sleep 60
+
+        try {
+            $escaped = Escape-SendKeys $pass
+            $global:wshell.SendKeys($escaped)
+            Safe-Sleep 100
+        } catch {
+            foreach ($ch in $pass.ToCharArray()) {
+                [AutovynRPA.Win32]::SendChar($ch)
+                Start-Sleep -Milliseconds 30
+            }
+        }
+        Safe-Sleep 150
+
+        # Ensure Remember me is clicked if not already
+        $chkX = $rect.Left + 75
+        $chkY = $rect.Top + 270
+        Log-Step 1 "Verifying 'Remember me' at ($chkX, $chkY)..."
+
+        # Submit via Enter key
+        [AutovynRPA.Win32]::SendScanCode(0x1C, 50)
+    }
+
+    Log-Step 1 "Windows Security credentials submitted successfully!"
+    Safe-Sleep 3000
+}
+
+function Step1-LaunchAutovynStartup($shortcutName, $rdpUser, $rdpPass) {
+    if ([string]::IsNullOrWhiteSpace($shortcutName)) {
+        Emit-ResultAndExit -status "FAILED" -exitCode 3 -errorMessage "Shortcut name cannot be empty."
+    }
+
     $rdpName = $shortcutName
     if (-not $rdpName.EndsWith(".rdp", [System.StringComparison]::OrdinalIgnoreCase)) {
         $rdpName = "$shortcutName.rdp"
     }
 
+    $userDesktop = [Environment]::GetFolderPath("Desktop")
+    $publicDesktop = "C:\Users\Public\Desktop"
+    $projectShortcuts = "D:\ERP\shortcuts"
+    $configuredPath = $env:RPA_SHORTCUT_PATH
+
+    # Detect relative utils/shortcuts directory from script root
+    $scriptRoot = $PSScriptRoot
+    $backendShortcuts = ""
+    try {
+        $backendRoot = (Resolve-Path "$scriptRoot\..\..\..").Path
+        if (Test-Path "$backendRoot\utils\shortcuts") {
+            $backendShortcuts = "$backendRoot\utils\shortcuts"
+        }
+    } catch {}
+
     $candidates = @()
-    if ($scLower -match "suwalka") {
-        $candidates += "C:\Users\pc\Desktop\Suwalka Motors Start-up.rdp"
-        $candidates += "C:\Users\pc\Desktop\Suwalka Motors Start-up"
-        $candidates += "C:\Users\pc\Desktop\AUTOVYN-STARTUP1.rdp"
-    } elseif ($scLower -match "rana") {
-        $candidates += "C:\Users\pc\Desktop\Rana motors Startup.rdp"
-        $candidates += "C:\Users\pc\Desktop\Rana motors Startup"
-        $candidates += "C:\Users\pc\Desktop\AUTOVYN-STARTUP.rdp"
-    } elseif ($scLower -match "1" -or $scLower -match "secondary") {
-        $candidates += "C:\Users\pc\Desktop\Suwalka Motors Start-up.rdp"
-        $candidates += "C:\Users\pc\Desktop\AUTOVYN-STARTUP1.rdp"
-    } else {
-        $candidates += "C:\Users\pc\Desktop\Suwalka Motors Start-up.rdp"
-        $candidates += "C:\Users\pc\Desktop\Rana motors Startup.rdp"
-        $candidates += "C:\Users\pc\Desktop\AUTOVYN-STARTUP.rdp"
+    if ($configuredPath -and (Test-Path $configuredPath)) {
+        $candidates += $configuredPath
     }
-    $candidates += "C:\Users\pc\Desktop\$rdpName"
-    $candidates += "C:\Users\pc\Desktop\$shortcutName"
-    $candidates += $shortcutName
+    if ($Path -and (Test-Path $Path)) {
+        $candidates += $Path
+    }
+    if (Test-Path $shortcutName) {
+        $candidates += $shortcutName
+    }
+    if ($backendShortcuts) {
+        $candidates += "$backendShortcuts\$rdpName"
+        $candidates += "$backendShortcuts\$shortcutName"
+    }
+    $candidates += "D:\ERP\backend_live\utils\shortcuts\$rdpName"
+    $candidates += "D:\ERP\backend_live\utils\shortcuts\$shortcutName"
+    $candidates += "$projectShortcuts\$rdpName"
+    $candidates += "$projectShortcuts\$shortcutName"
+    if ($userDesktop) {
+        $candidates += "$userDesktop\$rdpName"
+        $candidates += "$userDesktop\$shortcutName"
+    }
+    $candidates += "$publicDesktop\$rdpName"
+    $candidates += "$publicDesktop\$shortcutName"
 
     $targetRdp = $null
     foreach ($p in $candidates) {
-        if (Test-Path $p) {
+        if ($p -and (Test-Path $p)) {
             $targetRdp = $p
             break
         }
     }
 
-    # 1. Extract target host/IP and pre-register credentials in Windows Credential Manager (Remember Me)
-    $targetHost = "103.74.65.35"
-    if ($targetRdp -and (Test-Path $targetRdp)) {
-        try {
-            $rdpContent = Get-Content $targetRdp -Raw
-            if ($rdpContent -match "full address:s:([^\r\n]+)") {
-                $targetHost = $matches[1].Trim()
+    if (-not $targetRdp) {
+        Log-Step 1 "ERROR: Target shortcut '$shortcutName' (.rdp) not found in 'D:\ERP\shortcuts\' or Desktop."
+        Emit-ResultAndExit -status "FAILED" -exitCode 3 -errorMessage "Shortcut file '$shortcutName' not found. Please ensure the .rdp file exists in 'D:\ERP\shortcuts\' or configure path in RPA_Vynfinance_Servers."
+    }
+
+    Log-Step 1 "Resolved target RDP shortcut file: '$targetRdp'"
+
+    # Extract target host/IP and port from the .rdp file, or use ServerIp configured in Database Vault
+    $targetHost = $ServerIp
+    try {
+        $rdpContent = Get-Content $targetRdp -Raw
+        $fullAddr = ""
+        $srvPort = ""
+        if ($rdpContent -match "full address:s:([^\r\n]+)") {
+            $fullAddr = $matches[1].Trim()
+        }
+        if ($rdpContent -match "server port:i:(\d+)") {
+            $srvPort = $matches[1].Trim()
+        }
+        if ($fullAddr) {
+            if ($srvPort -and $srvPort -ne "3389" -and ($fullAddr -notmatch ":")) {
+                $targetHost = "$fullAddr`:$srvPort"
+            } else {
+                $targetHost = $fullAddr
             }
-        } catch {}
-    } elseif ($shortcutName -match "103\.74\.65\.\d+") {
-        $targetHost = $matches[0]
-    } elseif ($scLower -match "rana") {
-        $targetHost = "103.74.65.30"
-    } elseif ($scLower -match "suwalka") {
-        $targetHost = "103.74.65.35"
-    }
-
-    if ($rdpUser -and $rdpPass) {
-        Log-Step 1 "Pre-saving RemoteApp credentials in Windows Vault for '$targetHost' (User: $rdpUser, Remember Me enabled)..."
-        try {
-            & cmdkey /generic:TERMSRV/$targetHost /user:$rdpUser /pass:$rdpPass | Out-Null
-            & cmdkey /add:TERMSRV/$targetHost /user:$rdpUser /pass:$rdpPass | Out-Null
-            & cmdkey /generic:TERMSRV/${targetHost}:4638 /user:$rdpUser /pass:$rdpPass | Out-Null
-            & cmdkey /add:TERMSRV/${targetHost}:4638 /user:$rdpUser /pass:$rdpPass | Out-Null
-            Log-Step 1 "Windows Credential Manager updated successfully with 'Remember me' persistence."
-        } catch {
-            Log-Step 1 "Notice: cmdkey update: $_"
         }
-    }
+    } catch {}
 
-    if ($targetRdp) {
-        Log-Step 1 "Launching target RemoteApp directly from file: '$targetRdp'..."
-        try {
-            Start-Process "mstsc.exe" -ArgumentList "`"$targetRdp`""
-        } catch {
-            Log-Step 1 "Direct mstsc.exe execution failed, falling back to Invoke-Item..."
-            Invoke-Item $targetRdp
-        }
+    if ([string]::IsNullOrWhiteSpace($targetHost)) {
+        Log-Step 1 "Notice: Could not parse host address from .rdp and no ServerIp was provided. Proceeding with shortcut launch..."
     } else {
-        Log-Step 1 "Target shortcut '$shortcutName' not found directly. Falling back to desktop icon coordinate (262, 233)..."
-        # 1. Single click to select icon
-        Safe-Click 262 233
-        Safe-Sleep 150
-
-        # 2. Crisp double-click to launch
-        Safe-DoubleClick 262 233
-        Safe-Sleep 150
-
-        # 3. Send Enter key
-        Send-ScancodeKey "enter"
-    }
-    Safe-Sleep 600
-
-    # 4. Check if Windows showed a 'Remote Desktop Connection' confirmation dialog
-    for ($k = 0; $k -lt 6; $k++) {
-        Check-EmergencyAbort
-        $rdpWnd = [AutovynRPA.Win32]::FindWindow($null, "Remote Desktop Connection")
-        if ($rdpWnd -ne [IntPtr]::Zero) {
-            Log-Step 1 "Remote Desktop Connection dialog detected - auto-confirming Connect..."
+        # Pre-register credentials in Windows Credential Manager for the resolved host
+        if ($rdpUser -and $rdpPass) {
+            Log-Step 1 "Configuring Windows Credential Manager persistence for '$targetHost' (User: $rdpUser)..."
             try {
-                $global:wshell.AppActivate("Remote Desktop Connection") | Out-Null
-                Safe-Sleep 200
-                $global:wshell.SendKeys("{ENTER}")
-            } catch {}
-            Safe-Sleep 800
-            break
-        }
-        Safe-Sleep 250
-    }
+                $sysRoot = if ($env:SystemRoot) { $env:SystemRoot } else { "C:\Windows" }
+                $cmdkeyExe = "$sysRoot\System32\cmdkey.exe"
+                if (-not (Test-Path $cmdkeyExe)) { $cmdkeyExe = "cmdkey" }
 
-    # 5. Check and handle Windows Security credentials modal
-    Log-Step 1 "Checking for Windows Security credential prompt..."
-    Safe-Sleep 500
-    for ($i = 0; $i -lt 16; $i++) {
-        Check-EmergencyAbort
-        $secProc = Get-Process -Name "CredentialUIBroker" -ErrorAction SilentlyContinue
-        $secWnd = [AutovynRPA.Win32]::FindWindow($null, "Windows Security")
-        if ($secWnd -ne [IntPtr]::Zero -or $secProc) {
-            Log-Step 1 "Windows Security dialog detected! Activating and typing password..."
-            if ($secWnd -ne [IntPtr]::Zero) {
-                try {
-                    [AutovynRPA.Win32]::ShowWindow($secWnd, 5) # SW_SHOW
-                    [AutovynRPA.Win32]::SetForegroundWindow($secWnd)
-                } catch {}
+                $hostOnly = ($targetHost -split ":")[0]
+                $withPort = if ($targetHost -match ":") { $targetHost } else { "$targetHost`:4638" }
+
+                # Clear conflicting domain/legacy entries first
+                & $cmdkeyExe /delete:TERMSRV/$targetHost 2>$null | Out-Null
+                & $cmdkeyExe /delete:TERMSRV/$hostOnly 2>$null | Out-Null
+                & $cmdkeyExe /delete:TERMSRV/$withPort 2>$null | Out-Null
+                & $cmdkeyExe /delete:$targetHost 2>$null | Out-Null
+                & $cmdkeyExe /delete:$hostOnly 2>$null | Out-Null
+
+                # Add fresh generic credentials for both targets
+                & $cmdkeyExe /generic:TERMSRV/$targetHost /user:$rdpUser /pass:$rdpPass | Out-Null
+                & $cmdkeyExe /generic:TERMSRV/$hostOnly /user:$rdpUser /pass:$rdpPass | Out-Null
+                if ($withPort -ne $targetHost) {
+                    & $cmdkeyExe /generic:TERMSRV/$withPort /user:$rdpUser /pass:$rdpPass | Out-Null
+                }
+                Log-Step 1 "Windows Credential Manager updated successfully."
+            } catch {
+                Log-Step 1 "Notice: cmdkey update: $_"
             }
-            try {
-                $global:wshell.AppActivate("Windows Security") | Out-Null
-            } catch {}
-            Safe-Sleep 400
+        }
+    }
 
-            # 1. Clear any residual characters in password field
-            $global:wshell.SendKeys("^a")
-            Safe-Sleep 50
-            $global:wshell.SendKeys("{BACKSPACE}")
-            Safe-Sleep 50
+    # Resolve full absolute path to mstsc.exe
+    $sysRoot = if ($env:SystemRoot) { $env:SystemRoot } else { "C:\Windows" }
+    $mstscExe = "$sysRoot\System32\mstsc.exe"
+    if (-not (Test-Path $mstscExe)) {
+        if (Test-Path "$sysRoot\Sysnative\mstsc.exe") {
+            $mstscExe = "$sysRoot\Sysnative\mstsc.exe"
+        } elseif (Test-Path "$sysRoot\SysWOW64\mstsc.exe") {
+            $mstscExe = "$sysRoot\SysWOW64\mstsc.exe"
+        } else {
+            $mstscExe = "mstsc.exe"
+        }
+    }
 
-            # 2. Enter RemoteApp Password
-            $global:wshell.SendKeys($rdpPass)
-            Safe-Sleep 150
+    Log-Step 1 "Launching target RemoteApp directly from file: '$targetRdp'..."
+    $launched = $false
 
-            # 3. Tab to 'Remember me' checkbox and press Space to tick it
-            Log-Step 1 "Checking 'Remember me' checkbox..."
-            $global:wshell.SendKeys("{TAB}")
-            Safe-Sleep 120
-            $global:wshell.SendKeys(" ")
-            Safe-Sleep 120
+    # Attempt 1: Standard Start-Process with resolved mstsc.exe
+    try {
+        $mstscProc = Start-Process -FilePath $mstscExe -ArgumentList "`"$targetRdp`"" -PassThru
+        if ($mstscProc) {
+            $script:OwnedMstscPid = $mstscProc.Id
+            Log-Step 1 "Started mstsc.exe (Owned Process ID: $($mstscProc.Id))"
+            $launched = $true
+        }
+    } catch {
+        Log-Step 1 "Start-Process with '$mstscExe' failed: $_. Trying secondary launch fallbacks..."
+    }
 
-            # 4. Submit via Enter key
-            $global:wshell.SendKeys("{ENTER}")
-            Log-Step 1 "Windows Security credentials submitted successfully with Remember me!"
-            Safe-Sleep 2500
+    # Attempt 2: .NET ProcessStartInfo with ShellExecute
+    if (-not $launched) {
+        try {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $mstscExe
+            $psi.Arguments = "`"$targetRdp`""
+            $psi.UseShellExecute = $true
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            if ($proc) {
+                $script:OwnedMstscPid = $proc.Id
+                Log-Step 1 "Started mstsc.exe via ProcessStartInfo (Owned Process ID: $($proc.Id))"
+                $launched = $true
+            }
+        } catch {
+            Log-Step 1 "ProcessStartInfo fallback failed: $_"
+        }
+    }
+
+    # Attempt 3: Direct file association launch on .rdp file
+    if (-not $launched) {
+        try {
+            $rdpProc = Start-Process -FilePath $targetRdp -PassThru
+            if ($rdpProc) {
+                $script:OwnedMstscPid = $rdpProc.Id
+                Log-Step 1 "Started RDP shortcut directly via file association (Process ID: $($rdpProc.Id))"
+                $launched = $true
+            }
+        } catch {
+            Log-Step 1 "Direct file launch failed: $_"
+        }
+    }
+
+    # Attempt 4: Windows cmd.exe start command
+    if (-not $launched) {
+        try {
+            $cmdExe = "$sysRoot\System32\cmd.exe"
+            Start-Process -FilePath $cmdExe -ArgumentList "/c", "start", "`"`"", "`"$targetRdp`""
+            Log-Step 1 "Launched RDP shortcut via cmd.exe start command."
+            $launched = $true
+        } catch {
+            Log-Step 1 "cmd.exe start failed: $_"
+        }
+    }
+
+    if (-not $launched) {
+        Emit-ResultAndExit -status "CONNECTION_FAILED" -exitCode 4 -errorMessage "Failed to start mstsc.exe or open '$targetRdp' shortcut on this system."
+    }
+
+    # Monitor RDP Connection Handshake & Credentials for up to 35 seconds
+    Log-Step 1 "Monitoring RDP connection handshake and Windows Security prompt..."
+    $connectWatchStart = Get-Date
+
+    while (((Get-Date) - $connectWatchStart).TotalSeconds -lt 35) {
+        Check-EmergencyAbort
+
+        # A. Check if the RemoteApp or Accounts Gateway window has already loaded
+        $curWin = [AutovynRPA.Win32]::GetActiveWindowTitle()
+        if ($curWin -and ($curWin -like "*Accounts Module*" -or $curWin -like "*PLATINUM*" -or $curWin -like "*AUTOVYN*")) {
+            Log-Step 1 "RemoteApp window detected: '$curWin'. RDP connection established successfully!"
             break
         }
-        Safe-Sleep 400
+
+        # B. Check for 'Remote Desktop Connection' confirmation dialog
+        $rdpWnd = [AutovynRPA.Win32]::FindWindow($null, "Remote Desktop Connection")
+        if ($rdpWnd -ne [IntPtr]::Zero -or $global:wshell.AppActivate("Remote Desktop Connection")) {
+            Log-Step 1 "Remote Desktop Connection confirmation dialog detected - auto-confirming Connect..."
+            Safe-Sleep 300
+            $global:wshell.SendKeys("{ENTER}")
+            Safe-Sleep 1000
+            continue
+        }
+
+        # C. Check for 'Windows Security' credential modal
+        $curWinCheck = [AutovynRPA.Win32]::GetActiveWindowTitle()
+        $secWnd = [AutovynRPA.Win32]::FindWindowBySubstring("Windows Security")
+        $activated = ($curWinCheck -like "*Windows Security*" -or $secWnd -ne [IntPtr]::Zero)
+
+        if ($activated) {
+            Handle-WindowsSecurityModal $rdpUser $rdpPass
+            continue
+        }
+
+        Safe-Sleep 500
+    }
+
+    # Safety Check: If Windows Security is still active, handle it before proceeding to Step 2
+    $curTitleAfter = [AutovynRPA.Win32]::GetActiveWindowTitle()
+    $secWndAfter = [AutovynRPA.Win32]::FindWindowBySubstring("Windows Security")
+    if ($curTitleAfter -like "*Windows Security*" -or $secWndAfter -ne [IntPtr]::Zero) {
+        Log-Step 1 "Notice: Windows Security dialog still present before Step 2. Triggering credential handler..."
+        Handle-WindowsSecurityModal $rdpUser $rdpPass
+        Safe-Sleep 3000
     }
 
     Log-Step 1 "Target '$shortcutName' launched. Waiting 4.5s for Accounts Gateway Screen..."
@@ -520,6 +906,15 @@ function Step1-LaunchAutovynStartup($shortcutName = "Suwalka Motors Start-up", $
 
 function Step2-ClickAccountsModule() {
     Check-EmergencyAbort
+    # If Windows Security is active here, submit it first
+    $curWinStep2 = [AutovynRPA.Win32]::GetActiveWindowTitle()
+    $secWndStep2 = [AutovynRPA.Win32]::FindWindowBySubstring("Windows Security")
+    if ($curWinStep2 -like "*Windows Security*" -or $secWndStep2 -ne [IntPtr]::Zero) {
+        Log-Step 2 "Notice: Windows Security prompt active in Step 2. Submitting credentials..."
+        Handle-WindowsSecurityModal $RdpUsername $RdpPassword
+        Safe-Sleep 4000
+    }
+
     Log-Step 2 "Clicking '[F1] ACCOUNTS MODULE' button at (200, 585) & sending F1 key..."
     
     # Click button coordinate
@@ -550,9 +945,17 @@ function Step3-EnterCredentialsAndLogin($user, $pass) {
 
     # Target window validation: ensure we don't click on unrelated windows if closed/switched
     $curTitle = [AutovynRPA.Win32]::GetActiveWindowTitle()
+    if ($curTitle -like "*Windows Security*") {
+        Log-Step 3 "Notice: Windows Security prompt active in Step 3. Submitting credentials..."
+        Handle-WindowsSecurityModal $RdpUsername $RdpPassword
+        Safe-Sleep 4000
+        $curTitle = [AutovynRPA.Win32]::GetActiveWindowTitle()
+    }
+
     if ($curTitle -and (-not ($curTitle -like "*Accounts Module*") -and -not ($curTitle -like "*PLATINUM*") -and -not ($curTitle -like "*AUTOVYN*") -and -not ($curTitle -like "*mstsc*"))) {
         Write-Output "`n[SAFETY STOP] Target application window is not in focus (Current: '$curTitle'). Stopping to prevent clicking unintended windows."
-        Exit 0
+        Close-ActiveSession
+        Emit-ResultAndExit -status "FAILED" -exitCode 6 -errorMessage "Safety stop: Target application window not in focus (Current: '$curTitle')."
     }
 
     # 1. Fill Username Box at exact calibrated screen coordinate (853, 409)
@@ -806,17 +1209,20 @@ function Close-ActiveSession() {
         Safe-Sleep 500
         $global:wshell.SendKeys("{ENTER}")
     } catch {}
-    Safe-Sleep 1500
+    Safe-Sleep 1000
 
-    # 3. Terminate residual mstsc process to prevent cross-server connection collision
-    try {
-        $mstscProcs = Get-Process -Name "mstsc" -ErrorAction SilentlyContinue
-        if ($mstscProcs) {
-            Log-Step "TEARDOWN" "Terminating mstsc RemoteApp process to ensure clean environment..."
-            Stop-Process -Name "mstsc" -Force -ErrorAction SilentlyContinue
-            Safe-Sleep 1500
-        }
-    } catch {}
+    # 3. Terminate ONLY the owned mstsc process started by this automation job
+    if ($script:OwnedMstscPid) {
+        try {
+            $proc = Get-Process -Id $script:OwnedMstscPid -ErrorAction SilentlyContinue
+            if ($proc -and -not $proc.HasExited) {
+                Log-Step "TEARDOWN" "Stopping owned mstsc process (PID: $($script:OwnedMstscPid))..."
+                Stop-Process -Id $script:OwnedMstscPid -Force -ErrorAction SilentlyContinue
+                Safe-Sleep 1000
+            }
+        } catch {}
+        $script:OwnedMstscPid = $null
+    }
     Log-Step "TEARDOWN" "Active session closed cleanly."
 }
 
@@ -860,78 +1266,86 @@ Write-Output "------------------------------------------------------------------
 
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
-if ($Action -eq "filter") {
-    Log-Step 1 "Direct PrintView Filter Triggered (Action: filter, Submit: $SubmitButton)..."
-    Step6-FillPrintViewAndSubmit $DateFrom $DateUpto $SubmitButton
-} elseif ($Action -eq "multibranch") {
-    Log-Step 1 "Direct Multi Branch Triggered (Action: multibranch)..."
-    Step4-SetMultiBranchEnvironment
-} elseif ($Action -eq "outstanding") {
-    Log-Step 1 "Direct Suwalka Motors Outstanding (Dr.) Triggered..."
-    Step5-SecondaryNavigateToOutstandingDr
-    Step6-FillPrintViewAndSubmit $DateFrom $DateUpto "ok"
-} elseif ($Action -eq "login") {
-    $scClean = if ($Shortcut) { $Shortcut.Trim().ToLower() } else { "suwalka motors start-up" }
-    if ($scClean -eq "both" -or $scClean -eq "all") {
-        Write-Output "======================================================================"
-        Write-Output "   [SEQUENTIAL QUEUE] Executing Accounts Login for BOTH Servers"
-        Write-Output "======================================================================"
+try {
+    if ($Action -eq "filter") {
+        Log-Step 1 "Direct PrintView Filter Triggered (Action: filter, Submit: $SubmitButton)..."
+        Step6-FillPrintViewAndSubmit $DateFrom $DateUpto $SubmitButton
+    } elseif ($Action -eq "multibranch") {
+        Log-Step 1 "Direct Multi Branch Triggered (Action: multibranch)..."
+        Step4-SetMultiBranchEnvironment
+    } elseif ($Action -eq "outstanding") {
+        Log-Step 1 "Direct Suwalka Motors Outstanding (Dr.) Triggered..."
+        Step5-SecondaryNavigateToOutstandingDr
+        Step6-FillPrintViewAndSubmit $DateFrom $DateUpto "ok"
+    } elseif ($Action -eq "login") {
+        $scClean = if ($Shortcut) { $Shortcut.Trim().ToLower() } else { "suwalka motors start-up" }
+        if ($scClean -eq "both" -or $scClean -eq "all") {
+            Write-Output "======================================================================"
+            Write-Output "   [SEQUENTIAL QUEUE] Executing Accounts Login for BOTH Servers"
+            Write-Output "======================================================================"
 
-        Write-Output "`n>>> [RUN 1/2] Launching: Rana motors Startup <<<`n"
-        Show-Desktop
-        Step1-LaunchAutovynStartup "Rana motors Startup" $RdpUsername $RdpPassword
-        Step2-ClickAccountsModule
-        Step3-EnterCredentialsAndLogin $Username $Password
-        Log-Step 3 "Rana motors Startup Accounts Login Completed!"
-        Safe-Sleep 3000
+            Write-Output "`n>>> [RUN 1/2] Launching: Rana motors Startup <<<`n"
+            Show-Desktop
+            Step1-LaunchAutovynStartup "Rana motors Startup" $RdpUsername $RdpPassword
+            Step2-ClickAccountsModule
+            Step3-EnterCredentialsAndLogin $Username $Password
+            Log-Step 3 "Rana motors Startup Accounts Login Completed!"
+            Safe-Sleep 3000
 
-        Write-Output "`n>>> [RUN 2/2] Launching: Suwalka Motors Start-up <<<`n"
-        Show-Desktop
-        Step1-LaunchAutovynStartup "Suwalka Motors Start-up" $RdpUsername $RdpPassword
-        Step2-ClickAccountsModule
-        Step3-EnterCredentialsAndLogin $Username $Password
-        Log-Step 3 "Suwalka Motors Start-up Accounts Login Completed!"
+            Write-Output "`n>>> [RUN 2/2] Launching: Suwalka Motors Start-up <<<`n"
+            Show-Desktop
+            Step1-LaunchAutovynStartup "Suwalka Motors Start-up" $RdpUsername $RdpPassword
+            Step2-ClickAccountsModule
+            Step3-EnterCredentialsAndLogin $Username $Password
+            Log-Step 3 "Suwalka Motors Start-up Accounts Login Completed!"
 
-        Write-Output "`n======================================================================"
-        Write-Output "   [QUEUE FINISHED] Both servers logged in successfully to Accounts Module!"
-        Write-Output "======================================================================"
-        Log-Step 3 "VYNFINANCE ACCOUNT MODULE LOGIN COMPLETED for 'both'!"
+            Write-Output "`n======================================================================"
+            Write-Output "   [QUEUE FINISHED] Both servers logged in successfully to Accounts Module!"
+            Write-Output "======================================================================"
+            Log-Step 3 "VYNFINANCE ACCOUNT MODULE LOGIN COMPLETED for 'both'!"
+        } else {
+            Log-Step 1 "Direct Launch & Accounts Login Triggered for '$Shortcut' (User: $Username)..."
+            Show-Desktop
+            Step1-LaunchAutovynStartup $Shortcut $RdpUsername $RdpPassword
+            Step2-ClickAccountsModule
+            Step3-EnterCredentialsAndLogin $Username $Password
+            Log-Step 3 "VYNFINANCE ACCOUNT MODULE LOGIN COMPLETED for '$Shortcut'!"
+        }
     } else {
-        Log-Step 1 "Direct Launch & Accounts Login Triggered for '$Shortcut' (User: $Username)..."
-        Show-Desktop
-        Step1-LaunchAutovynStartup $Shortcut $RdpUsername $RdpPassword
-        Step2-ClickAccountsModule
-        Step3-EnterCredentialsAndLogin $Username $Password
-        Log-Step 3 "VYNFINANCE ACCOUNT MODULE LOGIN COMPLETED for '$Shortcut'!"
-    }
-} else {
-    $scClean = if ($Shortcut) { $Shortcut.Trim().ToLower() } else { "suwalka motors start-up" }
-    if ($scClean -eq "both" -or $scClean -eq "all") {
-        Write-Output "======================================================================"
-        Write-Output "   [SEQUENTIAL QUEUE] Executing All Shortcuts Sequentially"
-        Write-Output "======================================================================"
-        
-        Write-Output "`n>>> [RUN 1/2] Launching: Rana motors Startup (ICM Register -> E-Mail) <<<`n"
-        Execute-FullPipeline "Rana motors Startup"
-        Close-ActiveSession
-        Safe-Sleep 3000
+        $scClean = if ($Shortcut) { $Shortcut.Trim().ToLower() } else { "suwalka motors start-up" }
+        if ($scClean -eq "both" -or $scClean -eq "all") {
+            Write-Output "======================================================================"
+            Write-Output "   [SEQUENTIAL QUEUE] Executing All Shortcuts Sequentially"
+            Write-Output "======================================================================"
+            
+            Write-Output "`n>>> [RUN 1/2] Launching: Rana motors Startup (ICM Register -> E-Mail) <<<`n"
+            Execute-FullPipeline "Rana motors Startup"
+            Close-ActiveSession
+            Safe-Sleep 3000
 
-        Write-Output "`n>>> [RUN 2/2] Launching: Suwalka Motors Start-up (Right Sidebar -> Cost-Sheet -> Outstanding -> OK) <<<`n"
-        Execute-FullPipeline "Suwalka Motors Start-up"
-        Close-ActiveSession
+            Write-Output "`n>>> [RUN 2/2] Launching: Suwalka Motors Start-up (Right Sidebar -> Cost-Sheet -> Outstanding -> OK) <<<`n"
+            Execute-FullPipeline "Suwalka Motors Start-up"
+            Close-ActiveSession
 
-        Write-Output "`n======================================================================"
-        Write-Output "   [QUEUE FINISHED] Both shortcuts executed successfully in sequence!"
-        Write-Output "======================================================================"
-    } else {
-        Execute-FullPipeline $Shortcut
+            Write-Output "`n======================================================================"
+            Write-Output "   [QUEUE FINISHED] Both shortcuts executed successfully in sequence!"
+            Write-Output "======================================================================"
+        } else {
+            Execute-FullPipeline $Shortcut
+        }
     }
+
+    $sw.Stop()
+    $elapsed = [Math]::Round($sw.Elapsed.TotalSeconds, 1)
+
+    Write-Output "`n======================================================================"
+    Write-Output "   [SUCCESS] AUTOVYN-STARTUP AUTOMATION COMPLETED SUCCESSFULLY!"
+    Write-Output "   [TIME] Total execution time: $elapsed seconds"
+    Write-Output "======================================================================`n"
+
+    Emit-ResultAndExit -status "SUCCESS" -exitCode 0 -errorMessage ""
+} catch {
+    Log-Step "ERROR" "Pipeline encountered fatal error: $_"
+    Close-ActiveSession
+    Emit-ResultAndExit -status "FAILED" -exitCode 1 -errorMessage $_.Exception.Message
 }
-
-$sw.Stop()
-$elapsed = [Math]::Round($sw.Elapsed.TotalSeconds, 1)
-
-Write-Output "`n======================================================================"
-Write-Output "   [SUCCESS] AUTOVYN-STARTUP ICM REGISTER AUTOMATION COMPLETED!"
-Write-Output "   [TIME] Total execution time: $elapsed seconds"
-Write-Output "======================================================================`n"

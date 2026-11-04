@@ -2,11 +2,12 @@ const path = require("path");
 require("dotenv").config({ path: path.resolve(__dirname, "../../../.env") });
 const fs = require("fs");
 const { chromium } = require("playwright");
+const rpaModel = require("../rpa.model");
 
 // Configuration
 const SESSION_DIR = process.env.WHATSAPP_SESSION_DIR || path.resolve("D:/ERP/whatsapp_sessions/user_admin");
 const SHOOPY_LOGIN_URL = "https://web.shoopy.in/login";
-const MOBILE_NUMBER = process.argv[2] || process.env.SHOOPY_MOBILE || "6266899053";
+let MOBILE_NUMBER = process.argv[2] || process.env.SHOOPY_MOBILE || null;
 
 if (!fs.existsSync(SESSION_DIR)) {
     fs.mkdirSync(SESSION_DIR, { recursive: true });
@@ -169,6 +170,14 @@ async function waitForWhatsAppOtp(pageWhatsApp, timeoutMs = 90000) {
  * Main Runner
  */
 async function main() {
+    if (!MOBILE_NUMBER) {
+        MOBILE_NUMBER = await rpaModel.getRpaConfig("SHOOPY_MOBILE", "devteam");
+    }
+    if (!MOBILE_NUMBER) {
+        console.error("❌ CRITICAL: Mobile number is required. Pass as argument, configure SHOOPY_MOBILE in .env, or in Database Vault (dbo.RPA_Config).");
+        process.exit(1);
+    }
+
     console.log("======================================================================");
     console.log("   🛍️  LIVE SHOOPY LOGIN & STORE LINK RPA AUTOMATION");
     console.log("======================================================================");

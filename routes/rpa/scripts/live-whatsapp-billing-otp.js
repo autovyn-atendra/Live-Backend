@@ -3,13 +3,14 @@ require("dotenv").config({ path: path.resolve(__dirname, "../../../.env") });
 const fs = require("fs");
 const { chromium } = require("playwright");
 const { dbname } = require("../../utils/dbconfig");
+const rpaModel = require("../rpa.model");
 
 // Configuration - Keep session folder outside backend_live so nodemon never attempts to watch locked browser cache files
 const SESSION_DIR = process.env.WHATSAPP_SESSION_DIR || path.resolve(__dirname, "../../../../whatsapp_session");
 const TARGET_URL = process.env.BILLING_MONITOR_URL || "http://localhost:3000/autovyn/Billing_Monitor";
 const COMPANY_CODE = process.env.ERP_COMPANY_CODE || "devteam";
 const USERNAME = process.env.ERP_USERNAME || "admin";
-const PASSWORD = process.env.ERP_PASSWORD || "11111";
+let PASSWORD = process.env.ERP_PASSWORD || null;
 
 /**
  * Ensure WhatsApp session folder exists
@@ -159,6 +160,12 @@ async function ensureErpLogin(page) {
             await userInput.pressSequentially(USERNAME, { delay: 50 });
 
             // Step 3: Password
+            if (!PASSWORD) {
+                PASSWORD = await rpaModel.getRpaConfig("ERP_PASSWORD", COMPANY_CODE);
+            }
+            if (!PASSWORD) {
+                throw new Error("ERP_PASSWORD is required and not configured in Database Vault (dbo.RPA_Config) or .env");
+            }
             const passInput = page.locator("input[name='password'], [id='password']").first();
             await passInput.click();
             await page.keyboard.press("Control+A");

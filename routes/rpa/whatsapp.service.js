@@ -3,6 +3,7 @@ const path = require("path");
 const { chromium } = require("playwright");
 const QRCode = require("qrcode");
 const { loginToErp } = require("./playwright.service");
+const rpaModel = require("./rpa.model");
 
 const SESSIONS_ROOT = path.resolve("D:/ERP/whatsapp_sessions");
 
@@ -453,10 +454,14 @@ async function streamPortalAutomation(res, options = {}) {
     };
 
     const userId = options.userId || "admin";
-    const targetUrl = options.targetUrl || "http://localhost:3000/autovyn/Billing_Monitor";
     const compCode = options.compCode || "devteam";
-    const username = options.username || "admin";
-    const password = options.password || "11111";
+    const targetUrl = options.targetUrl || (await rpaModel.getRpaConfig("ERP_BILLING_MONITOR_URL", compCode, "http://localhost:3000/autovyn/Billing_Monitor"));
+    const username = options.username || (await rpaModel.getRpaConfig("ERP_USERNAME", compCode, "admin"));
+    const password = options.password || (await rpaModel.getRpaConfig("ERP_PASSWORD", compCode));
+
+    if (!password) {
+        throw new Error("ERP password is required and not configured in Database Vault (dbo.RPA_Config).");
+    }
     const userDataDir = getSessionDir(userId);
 
     let context = null;

@@ -55,6 +55,38 @@ function getPlaywrightConfig() {
 }
 
 /**
+ * Retrieve and validate ERP Playwright configuration from Database Vault (dbo.RPA_Config),
+ * falling back to environment variables.
+ */
+async function resolvePlaywrightConfig(options = {}) {
+    const compCode = options.compCode || options.companyCode || process.env.ERP_COMPANY_CODE || process.env.RPA_COMP_CODE || "devteam";
+    let dbConfig = {};
+    try {
+        const rpaModel = require("./rpa.model");
+        const [loginUrl, uploadUrl, companyCode, username, password] = await Promise.all([
+            rpaModel.getRpaConfig("ERP_LOGIN_URL", compCode),
+            rpaModel.getRpaConfig("ERP_UPLOAD_URL", compCode),
+            rpaModel.getRpaConfig("ERP_COMPANY_CODE", compCode),
+            rpaModel.getRpaConfig("ERP_USERNAME", compCode),
+            rpaModel.getRpaConfig("ERP_PASSWORD", compCode),
+        ]);
+        dbConfig = { loginUrl, uploadUrl, companyCode, username, password };
+    } catch (_) {}
+
+    const base = getPlaywrightConfig();
+    return {
+        ...base,
+        loginUrl: options.loginUrl || dbConfig.loginUrl || base.loginUrl,
+        uploadUrl: options.uploadUrl || dbConfig.uploadUrl || base.uploadUrl,
+        companyCode: options.companyCode || dbConfig.companyCode || base.companyCode,
+        username: options.username || dbConfig.username || base.username,
+        password: options.password || dbConfig.password || base.password,
+        headless: options.headless !== undefined ? options.headless : base.headless,
+        timeoutMs: options.timeoutMs || base.timeoutMs,
+    };
+}
+
+/**
  * Check if all required ERP credentials and URLs are configured
  */
 function isConfigured() {
@@ -393,16 +425,16 @@ async function loginToErp(page, config, options = {}) {
  * Execute automated ERP login and file upload workflow using Playwright
  */
 async function uploadExcelToErp(filePath, options = {}) {
-    const config = getPlaywrightConfig();
+    const config = await resolvePlaywrightConfig(options);
 
-    if (!isConfigured()) {
+    if (!config.loginUrl || !config.companyCode || !config.username || !config.password) {
         const missing = [];
         if (!config.loginUrl) missing.push("ERP_LOGIN_URL");
         if (!config.uploadUrl) missing.push("ERP_UPLOAD_URL");
         if (!config.companyCode) missing.push("ERP_COMPANY_CODE");
         if (!config.username) missing.push("ERP_USERNAME");
         if (!config.password) missing.push("ERP_PASSWORD");
-        throw new Error(`[PLAYWRIGHT-SERVICE] Incomplete ERP configuration. Missing environment variable(s): ${missing.join(", ")}`);
+        throw new Error(`[PLAYWRIGHT-SERVICE] Incomplete ERP configuration. Missing: ${missing.join(", ")}. Please configure them in Database (dbo.RPA_Config) or .env.`);
     }
 
     if (!fs.existsSync(filePath)) {
@@ -576,7 +608,7 @@ async function captureFailureScreenshot(page, prefix = "error") {
  * Perform standalone test of ERP login automation
  */
 async function verifyErpLogin(options = {}) {
-    const config = getPlaywrightConfig();
+    const config = await resolvePlaywrightConfig(options);
 
     if (!config.loginUrl || !config.companyCode || !config.username || !config.password) {
         const missing = [];
@@ -586,7 +618,7 @@ async function verifyErpLogin(options = {}) {
         if (!config.password) missing.push("ERP_PASSWORD");
         return {
             ok: false,
-            error: `Incomplete ERP login credentials. Missing: ${missing.join(", ")}`,
+            error: `Incomplete ERP login credentials. Missing: ${missing.join(", ")}. Please configure in Database (dbo.RPA_Config).`,
         };
     }
 
@@ -643,10 +675,10 @@ async function testPlaywrightAvailability() {
  * Target URL: https://devs.autovyn.com/autovyn/payroll/reports/Attendance_Report
  */
 async function downloadAttendanceReport(options = {}) {
-    const config = getPlaywrightConfig();
+    const config = await resolvePlaywrightConfig(options);
 
     if (!config.loginUrl || !config.companyCode || !config.username || !config.password) {
-        throw new Error("[PLAYWRIGHT-SERVICE] Incomplete ERP login credentials configured.");
+        throw new Error("[PLAYWRIGHT-SERVICE] Incomplete ERP login credentials configured. Please configure in Database (dbo.RPA_Config).");
     }
 
     const attendanceUrl = options.reportUrl || process.env.ERP_ATTENDANCE_REPORT_URL || "https://devs.autovyn.com/autovyn/payroll/reports/Attendance_Report";
@@ -823,6 +855,7 @@ async function downloadAttendanceReport(options = {}) {
 
 module.exports = {
     getPlaywrightConfig,
+    resolvePlaywrightConfig,
     isConfigured,
     loginToErp,
     uploadExcelToErp,

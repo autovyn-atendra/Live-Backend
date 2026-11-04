@@ -168,18 +168,155 @@ async function scanLocalFolderAndCreateJobs(options = {}) {
 /**
  * Execute automated upload for a specific job record
  */
-async function processJob(jobId, compCode = rpaModel.DEFAULT_COMP_CODE) {
+async function processJob(jobId, compCode = rpaModel.DEFAULT_COMP_CODE, workerId = null) {
+    const startTime = Date.now();
     // 1. Atomically acquire lock on job (transitions READY_FOR_UPLOAD -> UPLOADING)
-    const job = await rpaModel.acquireJobForProcessing(jobId, compCode);
+    const job = await rpaModel.acquireJobForProcessing(jobId, compCode, workerId);
     if (!job) {
         throw new Error(`[RPA-SERVICE] Cannot acquire Job #${jobId}. Either it does not exist, is already running, or has exceeded max attempts.`);
     }
 
-    await rpaModel.logJobEvent(job.Job_Id, "EXECUTION_STARTED", `Attempt #${job.Attempt_Count}: Initiating automated Playwright upload to ERP...`, null, compCode);
+    // =========================================================================
+    // WORKFLOW A: VYNFINANCE DESKTOP AUTOMATION (Case 2: Linux -> Windows Worker)
+    // =========================================================================
+    if (job.Job_Type === "VYNFINANCE_DESKTOP") {
+        const vynfinanceService = require("./vynfinance.service");
+        await rpaModel.logJobEvent(
+            job.Job_Id,
+            "EXECUTION_STARTED",
+            `Attempt #${job.Attempt_Count}: Claimed by Windows Worker (${workerId || "local"}). Preparing VYNFINANCE Remote Desktop automation...`,
+            { workerId },
+            compCode
+        );
+
+        let meta = {};
+        try {
+            meta = JSON.parse(job.Result_Details || "{}");
+        } catch (_) {}
+
+        try {
+            // Find server config from Database Vault (dbo.RPA_Vynfinance_Servers)
+            const allServers = await rpaModel.getVynfinanceServers(compCode);
+            let targetServer = null;
+
+            if (job.Server_Id) {
+                targetServer = (allServers || []).find((s) => s.id === job.Server_Id);
+            }
+            if (!targetServer && job.Attachment_Name) {
+                const cleanName = job.Attachment_Name.toLowerCase().replace(/\.rdp$/i, "");
+                targetServer = (allServers || []).find((s) =>
+                    (s.shortcut_name && s.shortcut_name.toLowerCase().includes(cleanName)) ||
+                    (s.server_name && s.server_name.toLowerCase().includes(cleanName))
+                );
+            }
+
+            if (!targetServer) {
+                throw new Error(`Server configuration not found in dbo.RPA_Vynfinance_Servers for Job #${job.Job_Id} (Server ID: ${job.Server_Id}, Shortcut: ${job.Attachment_Name}).`);
+            }
+
+            console.log(`[RPA-SERVICE] Windows Worker executing VYNFINANCE for Server #${targetServer.id} ('${targetServer.server_name}')...`);
+
+            const autoResult = await vynfinanceService.runVynfinanceAutomation({
+                username: targetServer.app_username,
+                password: targetServer.app_password,
+                rdpUsername: targetServer.rdp_username,
+                rdpPassword: targetServer.rdp_password,
+                serverIp: targetServer.server_ip,
+                shortcut: targetServer.shortcut_name || job.Attachment_Name,
+                dateFrom: meta.dateFrom || "",
+                dateUpto: meta.dateUpto || "",
+                submitButton: meta.submitButton || targetServer.submit_action || "email",
+                action: meta.action || "full",
+                workerId: workerId || job.Worker_Id,
+            });
+
+            const durationMs = Date.now() - startTime;
+            const isSuccess = !!autoResult.success;
+
+            // Update job status in dbo.RPA_Jobs
+            await rpaModel.updateJobStatus(
+                job.Job_Id,
+                {
+                    status: isSuccess ? "COMPLETED" : "FAILED",
+                    completedAt: new Date().toISOString(),
+                    durationMs,
+                    workerId: workerId || job.Worker_Id,
+                    resultDetails: JSON.stringify(autoResult),
+                    errorDetails: isSuccess ? null : autoResult.message,
+                },
+                compCode
+            );
+
+            // Update server status in dbo.RPA_Vynfinance_Servers
+            await rpaModel.updateVynfinanceServerRunStatus(
+                targetServer.id,
+                isSuccess ? "SUCCESS" : "FAILED",
+                autoResult.message,
+                compCode
+            );
+
+            await rpaModel.logJobEvent(
+                job.Job_Id,
+                isSuccess ? "EXECUTION_SUCCESS" : "EXECUTION_FAILED",
+                `VYNFINANCE Remote Desktop automation ${isSuccess ? "completed successfully" : "failed"}: ${autoResult.message} (${durationMs}ms)`,
+                { autoResult, durationMs },
+                compCode
+            );
+
+            return {
+                success: isSuccess,
+                jobId: job.Job_Id,
+                status: isSuccess ? "COMPLETED" : "FAILED",
+                message: autoResult.message,
+                durationMs,
+            };
+        } catch (vynErr) {
+            const durationMs = Date.now() - startTime;
+            console.error(`[RPA-SERVICE] Error executing VYNFINANCE Job #${job.Job_Id}:`, vynErr.message);
+
+            await rpaModel.updateJobStatus(
+                job.Job_Id,
+                {
+                    status: "FAILED",
+                    completedAt: new Date().toISOString(),
+                    durationMs,
+                    workerId: workerId || job.Worker_Id,
+                    errorDetails: vynErr.message,
+                },
+                compCode
+            );
+
+            if (job.Server_Id) {
+                await rpaModel.updateVynfinanceServerRunStatus(job.Server_Id, "FAILED", vynErr.message, compCode);
+            }
+
+            await rpaModel.logJobEvent(
+                job.Job_Id,
+                "EXECUTION_FAILED",
+                `VYNFINANCE execution encountered fatal error: ${vynErr.message} (${durationMs}ms)`,
+                { error: vynErr.message, durationMs },
+                compCode
+            );
+
+            return {
+                success: false,
+                jobId: job.Job_Id,
+                status: "FAILED",
+                error: vynErr.message,
+                durationMs,
+            };
+        }
+    }
+
+    // =========================================================================
+    // WORKFLOW B: EXCEL IMPORT AUTOMATION (Playwright Browser Pipeline)
+    // =========================================================================
+    await rpaModel.logJobEvent(job.Job_Id, "EXECUTION_STARTED", `Attempt #${job.Attempt_Count}: Initiating automated Playwright upload to ERP...`, { workerId }, compCode);
 
     try {
         // 2. Perform Playwright automation upload
-        const uploadResult = await playwrightService.uploadExcelToErp(job.File_Path);
+        const uploadResult = await playwrightService.uploadExcelToErp(job.File_Path, { compCode });
+        const durationMs = Date.now() - startTime;
 
         // 3. Move file from processing/ to processed/
         let processedPath = job.File_Path;
@@ -196,6 +333,8 @@ async function processJob(jobId, compCode = rpaModel.DEFAULT_COMP_CODE) {
                 status: "COMPLETED",
                 filePath: processedPath,
                 completedAt: new Date().toISOString(),
+                durationMs,
+                workerId: workerId || job.Worker_Id,
                 resultDetails: JSON.stringify(uploadResult),
                 errorDetails: null,
             },
@@ -205,8 +344,8 @@ async function processJob(jobId, compCode = rpaModel.DEFAULT_COMP_CODE) {
         await rpaModel.logJobEvent(
             job.Job_Id,
             "UPLOAD_SUCCESS",
-            `ERP upload verified successfully: ${uploadResult.message}. File moved to processed folder.`,
-            { uploadResult, processedPath },
+            `ERP upload verified successfully: ${uploadResult.message}. File moved to processed folder (${durationMs}ms).`,
+            { uploadResult, processedPath, durationMs },
             compCode
         );
 
@@ -216,8 +355,10 @@ async function processJob(jobId, compCode = rpaModel.DEFAULT_COMP_CODE) {
             status: "COMPLETED",
             message: uploadResult.message,
             processedPath,
+            durationMs,
         };
     } catch (err) {
+        const durationMs = Date.now() - startTime;
         console.error(`[RPA-SERVICE] Error executing Job #${job.Job_Id}:`, err.message);
 
         // Move file from processing/ to failed/
@@ -235,6 +376,8 @@ async function processJob(jobId, compCode = rpaModel.DEFAULT_COMP_CODE) {
                 status: "FAILED",
                 filePath: failedPath,
                 completedAt: new Date().toISOString(),
+                durationMs,
+                workerId: workerId || job.Worker_Id,
                 errorDetails: err.message,
             },
             compCode
@@ -243,8 +386,8 @@ async function processJob(jobId, compCode = rpaModel.DEFAULT_COMP_CODE) {
         await rpaModel.logJobEvent(
             job.Job_Id,
             "UPLOAD_FAILED",
-            `Upload attempt #${job.Attempt_Count} failed: ${err.message}. File moved to failed folder.`,
-            { error: err.message, failedPath },
+            `Upload attempt #${job.Attempt_Count} failed: ${err.message}. File moved to failed folder (${durationMs}ms).`,
+            { error: err.message, failedPath, durationMs },
             compCode
         );
 
@@ -254,6 +397,7 @@ async function processJob(jobId, compCode = rpaModel.DEFAULT_COMP_CODE) {
             status: "FAILED",
             error: err.message,
             failedPath,
+            durationMs,
         };
     }
 }

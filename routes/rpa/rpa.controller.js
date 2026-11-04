@@ -7,7 +7,7 @@ const attendanceService = require("./attendance.service");
  * Extract active company code from request headers, query, or body
  */
 function resolveCompCode(req) {
-    return req.headers.compcode || req.query.compcode || req.body?.compcode || process.env.RPA_COMP_CODE || "devteam";
+    return req.headers.compcode || req.query.compcode || req.body?.compcode || process.env.RPA_COMP_CODE ;
 }
 
 /**
@@ -373,12 +373,20 @@ async function disconnectWhatsApp(req, res) {
  */
 async function streamWhatsAppAutomation(req, res) {
     try {
+        const compCode = resolveCompCode(req);
+        const erpPassword = req.query.password || (await rpaModel.getRpaConfig("ERP_PASSWORD", compCode));
+        if (!erpPassword) {
+            return res.status(400).json({ success: false, message: "ERP Password is required and not configured in Database (dbo.RPA_Config)." });
+        }
+        const erpUsername = req.query.username || (await rpaModel.getRpaConfig("ERP_USERNAME", compCode, "admin"));
+        const targetUrl = req.query.targetUrl || (await rpaModel.getRpaConfig("ERP_BILLING_MONITOR_URL", compCode, "http://localhost:3000/autovyn/Billing_Monitor"));
+
         const options = {
             userId: req.query.userId || req.headers.name || req.headers.empcode || "admin",
-            targetUrl: req.query.targetUrl || "http://localhost:3000/autovyn/Billing_Monitor",
-            compCode: req.query.compCode || "devteam",
-            username: req.query.username || "admin",
-            password: req.query.password || "11111",
+            targetUrl,
+            compCode,
+            username: erpUsername,
+            password: erpPassword,
         };
         await whatsappService.streamPortalAutomation(res, options);
     } catch (err) {
@@ -412,7 +420,11 @@ async function getOutlookStatus(req, res) {
  */
 async function readOutlookOtp(req, res) {
     try {
-        const email = req.body?.email || req.query.email || process.env.MS_ORGANIZER_EMAIL || "info@autovyn.com";
+        const compCode = resolveCompCode(req);
+        const email = req.body?.email || req.query.email || (await rpaModel.getRpaConfig("MS_ORGANIZER_EMAIL", compCode));
+        if (!email) {
+            return res.status(400).json({ success: false, message: "Target mailbox email is required and not configured in Database (dbo.RPA_Config)." });
+        }
         const result = await outlookService.fetchOtpViaGraphApi(email);
         if (result && result.otp) {
             return res.json({ success: true, ...result });
@@ -949,18 +961,42 @@ const vynfinanceService = require("./vynfinance.service");
 /**
  * POST /api/rpa/vynfinance/login
  * Trigger VYNFINANCE desktop login automation
+ * Dynamically resolves credentials from Database Vault (dbo.RPA_Vynfinance_Servers)
  */
 async function triggerVynfinanceLogin(req, res) {
     try {
-        const username = req.body?.username || "admin";
-        const password = req.body?.password || "$ecure@0273";
-        const rdpUsername = req.body?.rdpUsername || "atendra";
-        const rdpPassword = req.body?.rdpPassword || "user@123";
+        const compCode = resolveCompCode(req);
+        const serverId = req.body?.serverId || req.query?.serverId || null;
+        let shortcut = req.body?.shortcut || req.query?.shortcut || null;
+        let username = req.body?.username || null;
+        let password = req.body?.password || null;
+        let rdpUsername = req.body?.rdpUsername || null;
+        let rdpPassword = req.body?.rdpPassword || null;
         const dateFrom = req.body?.dateFrom || "";
         const dateUpto = req.body?.dateUpto || "";
         const submitButton = req.body?.submitButton || "email";
         const action = req.body?.action || "full";
-        const shortcut = req.body?.shortcut || "AUTOVYN-STARTUP";
+
+        // Resolve credentials and shortcut dynamically from Database Vault
+        if (!password || !rdpPassword || !shortcut) {
+            const dbServer = await rpaModel.getVynfinanceServerByShortcutOrId(serverId || shortcut, compCode)
+                || (await rpaModel.getVynfinanceServers(compCode))?.[0];
+
+            if (dbServer) {
+                shortcut = shortcut || dbServer.shortcut_name || dbServer.server_name;
+                username = username || dbServer.app_username;
+                password = password || dbServer.app_password;
+                rdpUsername = rdpUsername || dbServer.rdp_username;
+                rdpPassword = rdpPassword || dbServer.rdp_password;
+            }
+        }
+
+        if (!shortcut) {
+            return res.status(400).json({ success: false, message: "Target server/shortcut not found in Database Vault (dbo.RPA_Vynfinance_Servers)." });
+        }
+        if (!password || !rdpPassword) {
+            return res.status(400).json({ success: false, message: `Passwords are missing for server '${shortcut}'. Please configure passwords in Database Vault (dbo.RPA_Vynfinance_Servers).` });
+        }
 
         const result = await vynfinanceService.runVynfinanceAutomation({
             username,
@@ -972,6 +1008,7 @@ async function triggerVynfinanceLogin(req, res) {
             submitButton,
             action,
             shortcut,
+            compCode,
         });
 
         res.json(result);
@@ -984,6 +1021,7 @@ async function triggerVynfinanceLogin(req, res) {
 /**
  * GET /api/rpa/vynfinance/live-stream
  * Live SSE stream for VYNFINANCE desktop login automation
+ * Dynamically resolves credentials from Database Vault (dbo.RPA_Vynfinance_Servers)
  */
 async function streamVynfinanceAutomation(req, res) {
     res.setHeader("Content-Type", "text/event-stream");
@@ -999,17 +1037,44 @@ async function streamVynfinanceAutomation(req, res) {
     };
 
     try {
-        const username = req.query?.username || "admin";
-        const password = req.query?.password || "$ecure@0273";
-        const rdpUsername = req.query?.rdpUsername || "atendra";
-        const rdpPassword = req.query?.rdpPassword || "user@123";
+        const compCode = resolveCompCode(req);
+        const serverId = req.query?.serverId || null;
+        let shortcut = req.query?.shortcut || null;
+        let username = req.query?.username || null;
+        let password = req.query?.password || null;
+        let rdpUsername = req.query?.rdpUsername || null;
+        let rdpPassword = req.query?.rdpPassword || null;
         const dateFrom = req.query?.dateFrom || "";
         const dateUpto = req.query?.dateUpto || "";
         const submitButton = req.query?.submitButton || "email";
         const action = req.query?.action || "full";
-        const shortcut = req.query?.shortcut || "AUTOVYN-STARTUP";
 
-        sendStep("Initializing AUTOVYN RPA", `Target: ${shortcut}, Mode: ${action}, Submit: ${submitButton}, User: ${username}...`);
+        // Resolve credentials and shortcut dynamically from Database Vault
+        if (!password || !rdpPassword || !shortcut) {
+            const dbServer = await rpaModel.getVynfinanceServerByShortcutOrId(serverId || shortcut, compCode)
+                || (await rpaModel.getVynfinanceServers(compCode))?.[0];
+
+            if (dbServer) {
+                shortcut = shortcut || dbServer.shortcut_name || dbServer.server_name;
+                username = username || dbServer.app_username;
+                password = password || dbServer.app_password;
+                rdpUsername = rdpUsername || dbServer.rdp_username;
+                rdpPassword = rdpPassword || dbServer.rdp_password;
+            }
+        }
+
+        if (!shortcut) {
+            sendStep("Error", "Target server/shortcut not found in Database Vault (dbo.RPA_Vynfinance_Servers).");
+            res.write(`data: ${JSON.stringify({ completed: true, success: false, error: "Target server/shortcut not found in Database Vault." })}\n\n`);
+            return res.end();
+        }
+        if (!password || !rdpPassword) {
+            sendStep("Error", `Passwords missing for server '${shortcut}'. Please configure passwords in Database Vault.`);
+            res.write(`data: ${JSON.stringify({ completed: true, success: false, error: `Passwords missing for server '${shortcut}'. Please configure passwords in Database Vault.` })}\n\n`);
+            return res.end();
+        }
+
+        sendStep("Initializing AUTOVYN RPA", `Target: ${shortcut}, Mode: ${action}, Submit: ${submitButton}, User: ${username || 'N/A'}...`);
 
         const result = await vynfinanceService.runVynfinanceAutomation({
             username,
@@ -1021,6 +1086,7 @@ async function streamVynfinanceAutomation(req, res) {
             submitButton,
             action,
             shortcut,
+            compCode,
             onLog: (msg, info) => {
                 if (info && info.step) {
                     sendStep(msg, `Step ${info.step} in progress...`);
@@ -1065,6 +1131,18 @@ async function saveVynfinanceServer(req, res) {
         if (!data.server_name || !data.shortcut_name) {
             return res.status(400).json({ success: false, error: "server_name and shortcut_name are required." });
         }
+
+        // Validate unique IP if provided
+        if (data.server_ip && data.server_ip.trim()) {
+            const existing = await rpaModel.getVynfinanceServerByIp(data.server_ip.trim(), compCode);
+            if (existing) {
+                return res.status(400).json({ 
+                    success: false, 
+                    error: `Server with IP '${data.server_ip.trim()}' already exists (${existing.server_name}). Same IP cannot be created!` 
+                });
+            }
+        }
+
         const newId = await rpaModel.createVynfinanceServer(data, compCode);
         res.json({ success: true, message: "Server configuration saved successfully.", id: newId });
     } catch (err) {
@@ -1081,6 +1159,18 @@ async function updateVynfinanceServer(req, res) {
         const compCode = req.headers.compcode || req.query.compcode || req.body?.compcode || "devteam";
         const id = parseInt(req.params.id, 10);
         const data = req.body;
+
+        // Validate unique IP on update if provided
+        if (data.server_ip && data.server_ip.trim()) {
+            const existing = await rpaModel.getVynfinanceServerByIp(data.server_ip.trim(), compCode);
+            if (existing && existing.id !== id) {
+                return res.status(400).json({ 
+                    success: false, 
+                    error: `Another server with IP '${data.server_ip.trim()}' already exists (${existing.server_name}). Same IP cannot be used!` 
+                });
+            }
+        }
+
         await rpaModel.updateVynfinanceServer(id, data, compCode);
         res.json({ success: true, message: "Server configuration updated successfully." });
     } catch (err) {
@@ -1119,6 +1209,61 @@ async function toggleVynfinanceServer(req, res) {
     }
 }
 
+/**
+ * GET /api/rpa/config
+ * Get all RPA configurations from database
+ */
+async function getRpaConfigList(req, res) {
+    try {
+        const compCode = resolveCompCode(req);
+        const configs = await rpaModel.getAllRpaConfig(compCode);
+        res.json({ success: true, configs });
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Get RPA Config error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * POST /api/rpa/config
+ * Set or update RPA configuration in database
+ */
+async function updateRpaConfig(req, res) {
+    try {
+        const compCode = resolveCompCode(req);
+        const { key, value, description } = req.body || {};
+        if (!key || value === undefined) {
+            return res.status(400).json({ success: false, message: "Both 'key' and 'value' are required." });
+        }
+        await rpaModel.setRpaConfig(key, value, description, compCode);
+        res.json({ success: true, message: `Configuration '${key}' updated in database.` });
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Update RPA Config error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * GET /api/rpa/screenshots/:fileName
+ * View or download captured failure screenshot
+ */
+async function getScreenshot(req, res) {
+    try {
+        const fileName = path.basename(req.params.fileName);
+        const screenshotDir = path.resolve(__dirname, "../../downloads/rpa/screenshots");
+        const filePath = path.join(screenshotDir, fileName);
+
+        if (!fs.existsSync(filePath)) {
+            return res.status(404).json({ success: false, message: "Screenshot not found." });
+        }
+
+        res.sendFile(filePath);
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Get screenshot error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
 module.exports = {
     getHealth,
     getJobs,
@@ -1126,6 +1271,7 @@ module.exports = {
     scanFolder,
     scanMailbox,
     retryJob,
+    getScreenshot,
     downloadAttendance,
     streamAttendance,
     downloadAttendanceFile,
@@ -1152,6 +1298,8 @@ module.exports = {
     updateVynfinanceServer,
     deleteVynfinanceServer,
     toggleVynfinanceServer,
+    getRpaConfigList,
+    updateRpaConfig,
 };
 
 
