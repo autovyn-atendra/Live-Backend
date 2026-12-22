@@ -1,12 +1,13 @@
 const path = require("path");
 const fs = require("fs");
+const { resolveRpaDir } = require("./rpaPaths");
 const { downloadAttendanceReport } = require("./playwright.service");
 
 /**
  * Service to execute ERP Attendance Report download automation
  */
 async function getAttendanceReport(options = {}) {
-    const defaultDownloadDir = process.env.RPA_ATTENDANCE_DOWNLOAD_DIR || path.join("D:\\ERP\\RPA\\downloads", "attendance");
+    const defaultDownloadDir = resolveRpaDir("RPA_ATTENDANCE_DOWNLOAD_DIR", "downloads/attendance", path.join("D:\\ERP\\RPA\\downloads", "attendance"));
     
     if (!fs.existsSync(defaultDownloadDir)) {
         fs.mkdirSync(defaultDownloadDir, { recursive: true });

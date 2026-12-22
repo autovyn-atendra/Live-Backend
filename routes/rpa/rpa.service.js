@@ -228,10 +228,13 @@ async function processJob(jobId, compCode = rpaModel.DEFAULT_COMP_CODE, workerId
                 submitButton: meta.submitButton || targetServer.submit_action || "email",
                 action: meta.action || "full",
                 workerId: workerId || job.Worker_Id,
+                jobId: job.Job_Id,
             });
 
             const durationMs = Date.now() - startTime;
             const isSuccess = !!autoResult.success;
+            // The confirm "Yes" was clicked: the mail may already be out, so a failed run must never be retried
+            const emailPossiblySent = !isSuccess && !!autoResult.emailSubmitted;
 
             // Update job status in dbo.RPA_Jobs
             await rpaModel.updateJobStatus(
@@ -242,10 +245,17 @@ async function processJob(jobId, compCode = rpaModel.DEFAULT_COMP_CODE, workerId
                     durationMs,
                     workerId: workerId || job.Worker_Id,
                     resultDetails: JSON.stringify(autoResult),
-                    errorDetails: isSuccess ? null : autoResult.message,
+                    errorDetails: isSuccess ? null : emailPossiblySent ? `EMAIL_POSSIBLY_SENT - not retried: ${autoResult.message}` : autoResult.message,
                 },
                 compCode
             );
+            if (emailPossiblySent) {
+                const sequelize = await rpaModel.getSequelize(compCode);
+                await sequelize.query("UPDATE dbo.RPA_Jobs SET Attempt_Count = Max_Attempts, Updated_At = SYSUTCDATETIME() WHERE Job_Id = :jobId", {
+                    replacements: { jobId: job.Job_Id },
+                });
+                console.warn(`[RPA-SERVICE] Job #${job.Job_Id}: EMAIL_POSSIBLY_SENT - Attempt_Count set to Max_Attempts, job will not be retried.`);
+            }
 
             // Update server status in dbo.RPA_Vynfinance_Servers
             await rpaModel.updateVynfinanceServerRunStatus(

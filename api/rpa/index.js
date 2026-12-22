@@ -1,13 +1,22 @@
 const express = require("express");
 const router = express.Router();
 const rpaController = require("../../routes/rpa/rpa.controller");
+const rpaStudio = require("../../routes/rpa/rpaStudio.service");
 const {
+    runEmailScheduler,
     runRpaEmailScheduler,
+    runMergeExcelScheduler,
     runSuwalkaEmailScheduler,
     runRanaEmailScheduler,
+    runRanaDmsScheduler,
+    runUnicornScheduler,
+    runDmsScheduler,
+    runAllActiveServersScheduler,
     runRpaAttendanceDownloadScheduler,
     runAllRpaSchedulers,
-} = require("../../schedular/rpaSchedular");
+    getRpaCronStatus,
+    triggerRpaCronJob,
+} = require("../../routes/rpa/rpaSchedular");
 
 /**
  * Authentication middleware for RPA endpoints
@@ -25,6 +34,13 @@ function rpaAuthMiddleware(req, res, next) {
         req.path === "/email/oauth/callback" ||
         req.path === "/email/live-stream" ||
         req.path === "/vynfinance/live-stream" ||
+        req.path === "/vynfinance-email/live-stream" ||
+        req.path === "/vynfinance-merge/live-stream" ||
+        req.path === "/dms/live-stream" ||
+        req.path === "/dms/latest-screen" ||
+        /^\/studio\/session\/[^/]+\/stream$/.test(req.path) ||
+        /^\/studio\/workflows\/\d+\/run-stream$/.test(req.path) ||
+        /^\/studio\/profiles\/\d+\/run-stream$/.test(req.path) ||
         req.path.startsWith("/screenshots/") ||
         req.path.startsWith("/scheduler")
     ) {
@@ -94,6 +110,10 @@ router.get("/email/live-stream", rpaController.streamDealerEmailAutomation);
 // VYNFINANCE Remote Desktop RPA Hub
 router.post("/vynfinance/login", rpaController.triggerVynfinanceLogin);
 router.get("/vynfinance/live-stream", rpaController.streamVynfinanceAutomation);
+router.get("/vynfinance-email/live-stream", rpaController.streamVynfinanceEmailAutomation);
+router.get("/vynfinance-merge/live-stream", rpaController.streamVynfinanceMergeAutomation);
+router.get("/dms/live-stream", rpaController.streamDmsAutomation);
+router.get("/dms/latest-screen", rpaController.getDmsLatestScreen);
 
 // VYNFINANCE Desktop Servers & Credential Vault Hub
 router.get("/vynfinance/servers", rpaController.listVynfinanceServers);
@@ -101,22 +121,72 @@ router.post("/vynfinance/servers", rpaController.saveVynfinanceServer);
 router.put("/vynfinance/servers/:id", rpaController.updateVynfinanceServer);
 router.delete("/vynfinance/servers/:id", rpaController.deleteVynfinanceServer);
 router.post("/vynfinance/servers/:id/toggle", rpaController.toggleVynfinanceServer);
+router.post("/vynfinance/servers/:id/toggle-process", rpaController.toggleVynfinanceServerProcess);
+router.get("/vynfinance/email-processes", rpaController.getVynfinanceEmailProcesses);
+router.post("/vynfinance/servers/:id/toggle-email-process", rpaController.toggleVynfinanceEmailProcess);
+
+// RPA No-Code Automation Studio Hub (Interactive RDP Record/Replay + Step Builder)
+router.get("/studio/workflows", rpaStudio.listWorkflowsController);
+router.post("/studio/workflows", rpaStudio.createWorkflowController);
+router.put("/studio/workflows/:id", rpaStudio.updateWorkflowController);
+router.delete("/studio/workflows/:id", rpaStudio.deleteWorkflowController);
+router.post("/studio/parse-instructions", rpaStudio.parseInstructionsController);
+router.get("/studio/runs", rpaStudio.listRunsController);
+router.delete("/studio/runs/:runId", rpaStudio.deleteRunController);
+router.delete("/studio/runs", rpaStudio.clearAllRunsController);
+router.post("/studio/session/start", rpaStudio.startInteractiveSessionController);
+router.get("/studio/session/:sessionId/stream", rpaStudio.streamInteractiveSessionController);
+router.post("/studio/session/:sessionId/input", rpaStudio.interactiveInputController);
+router.post("/studio/session/:sessionId/close", rpaStudio.closeInteractiveSessionController);
+router.get("/studio/desktop-files", rpaStudio.listDesktopFilesController);
+router.post("/studio/desktop-files/rdp", rpaStudio.createRdpShortcutController);
+router.post("/studio/desktop-files/upload", rpaStudio.uploadDesktopFileController);
+router.post("/studio/desktop-files/pin", rpaStudio.toggleDesktopPinController);
+router.delete("/studio/desktop-files", rpaStudio.deleteDesktopFileController);
+router.get("/studio/workflows/:id/run-stream", rpaStudio.runWorkflowStreamController);
+router.get("/scheduler/run-custom", rpaStudio.runWorkflowSchedulerController);
+router.post("/scheduler/run-custom", rpaStudio.runWorkflowSchedulerController);
+router.get("/studio/profiles", rpaStudio.listDealerProfilesController);
+router.post("/studio/profiles", rpaStudio.createDealerProfileController);
+router.put("/studio/profiles/:id", rpaStudio.updateDealerProfileController);
+router.delete("/studio/profiles/:id", rpaStudio.deleteDealerProfileController);
+router.get("/studio/profiles/:id/run-stream", rpaStudio.runDealerProfileStreamController);
+router.get("/scheduler/run-profiles", rpaStudio.runActiveProfilesSchedulerController);
+router.post("/scheduler/run-profiles", rpaStudio.runActiveProfilesSchedulerController);
 
 // RPA Configuration Vault Hub (Database-backed RPA Settings)
 router.get("/config", rpaController.getRpaConfigList);
 router.post("/config", rpaController.updateRpaConfig);
 
 // RPA Schedular Routes (Testable via Browser/Postman or Cron)
-router.get("/scheduler/run-email", runRpaEmailScheduler);
-router.post("/scheduler/run-email", runRpaEmailScheduler);
+router.get("/scheduler/run-email", runEmailScheduler);
+router.post("/scheduler/run-email", runEmailScheduler);
+router.get("/scheduler/run-merge", runMergeExcelScheduler);
+router.post("/scheduler/run-merge", runMergeExcelScheduler);
+router.get("/scheduler/run-merge-excel", runMergeExcelScheduler);
+router.post("/scheduler/run-merge-excel", runMergeExcelScheduler);
 router.get("/scheduler/run-suwalka", runSuwalkaEmailScheduler);
 router.post("/scheduler/run-suwalka", runSuwalkaEmailScheduler);
 router.get("/scheduler/run-rana", runRanaEmailScheduler);
 router.post("/scheduler/run-rana", runRanaEmailScheduler);
+router.get("/scheduler/run-rana-dms", runRanaDmsScheduler);
+router.post("/scheduler/run-rana-dms", runRanaDmsScheduler);
+router.get("/scheduler/run-unicorn", runUnicornScheduler);
+router.post("/scheduler/run-unicorn", runUnicornScheduler);
+router.get("/scheduler/run-dms", runDmsScheduler);
+router.post("/scheduler/run-dms", runDmsScheduler);
+router.get("/scheduler/run-auto", runAllActiveServersScheduler);
+router.post("/scheduler/run-auto", runAllActiveServersScheduler);
 router.get("/scheduler/run-attendance", runRpaAttendanceDownloadScheduler);
 router.post("/scheduler/run-attendance", runRpaAttendanceDownloadScheduler);
 router.get("/scheduler/run-all", runAllRpaSchedulers);
 router.post("/scheduler/run-all", runAllRpaSchedulers);
+
+// RPA Background Cron Status & Manual Trigger Routes
+router.get("/scheduler/cron-status", getRpaCronStatus);
+router.post("/scheduler/cron-status", getRpaCronStatus);
+router.get("/scheduler/cron-trigger", triggerRpaCronJob);
+router.post("/scheduler/cron-trigger", triggerRpaCronJob);
 
 module.exports = router;
 

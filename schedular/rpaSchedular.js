@@ -326,11 +326,18 @@ async function runRpaEmailScheduler(param1 = null, param2 = null) {
   writeDailySchedulerLog(executionSummary);
 
   if (isExpress) {
+    const isQueued = serverResults.length > 0 && serverResults.every((r) => r.status === "QUEUED");
+    let responseMsg = `VYNFINANCE Email Automation completed with one or more errors.`;
+    if (allSuccess) {
+      if (isQueued) {
+        responseMsg = `VYNFINANCE Automation Job(s) queued successfully in database. Awaiting processing by Windows RPA Worker node.`;
+      } else {
+        responseMsg = `VYNFINANCE Email Automation executed successfully for ${serversToRun.length} server(s) using database table credentials.`;
+      }
+    }
     return res.status(allSuccess ? 200 : 207).json({
       success: allSuccess,
-      message: allSuccess
-        ? `VYNFINANCE Email Automation executed successfully for ${serversToRun.length} server(s) using database table credentials.`
-        : `VYNFINANCE Email Automation completed with one or more errors.`,
+      message: responseMsg,
       summary: executionSummary,
       data: serverResults,
     });

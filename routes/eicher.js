@@ -59,8 +59,18 @@ function removeObjectsFromArray(array1, array2) {
 }
 
 function removeObjectspurch(array1, array2) {
-    const invoiceNumbersToRemove = array2.map(obj => obj.PurchOrdNo);
-    return array1.filter(obj => !invoiceNumbersToRemove.includes(obj.PurchOrdNo));
+    const existingKeys = new Set(
+        array2.map(obj =>
+            `${obj.PurchType}|${obj.PurchOrdNo}|${obj.PoLineItem}`
+        )
+    );
+
+    return array1.filter(obj => {
+        const key =
+            `${obj.PurchType}|${obj.PurchOrdNo}|${obj.PoLineItem}`;
+
+        return !existingKeys.has(key);
+    });
 }
 
 function removeObjectsWart(array1, array2) {
@@ -328,6 +338,83 @@ async function saleData(newData, compcode) {
 // ════════════════════════════════════════════════════════
 // ✅ SAP API - Sales
 // ════════════════════════════════════════════════════════
+// async function myTasksale(item, start, end, compcode, config) {
+//     let date = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+//     let datastart = date;
+
+//     if (start && end) {
+//         datastart = start;
+//         date = end;
+//     }
+
+//     const G_variable = config.DBM_Code;
+//     const SAP_USER   = config.User_Name;
+//     const SAP_PASS   = config.User_Pass;
+
+//     console.log(`\n[Sales] DBM_Code: ${G_variable} | Comp_DB: ${compcode} | Type: ${item} | ${datastart} → ${date}`);
+
+//     const filter =
+//         `PostingDate ge '${datastart}' and PostingDate le '${date}' and CompanyCode eq '${G_variable}' and SalesType eq '${item}' and Vbeln eq ' '`;
+
+//     const url =
+//         `https://udaanmobility.vecv.net/sap/opu/odata/sap/ZAPI_SALES_DATA_SRV_01/ItOutputSet?$filter=${encodeURIComponent(filter)}`;
+
+//     console.log("URL =>", url);
+
+//     try {
+//         const response = await axios({
+//             method: "GET",
+//             url,
+//             httpsAgent,
+//             timeout: 120000,
+//             proxy: false,
+//             auth: {
+//                 username: SAP_USER,
+//                 password: SAP_PASS,
+//             },
+//             headers: {
+//                 Accept: "application/json, application/xml, application/atom+xml",
+//                 "User-Agent": "Autovyn-Eicher-API/1.0",
+//             },
+//             maxBodyLength: Infinity,
+//             maxContentLength: Infinity,
+//             validateStatus: (status) => status >= 200 && status < 500,
+//         });
+
+//         console.log("STATUS =>", response.status);
+//         console.log("CONTENT-TYPE =>", response.headers["content-type"]);
+
+//         if (response.headers["content-type"]?.includes("application/json")) {
+//             const xmlData = response.data?.d?.results || [];
+//             console.log("TOTAL JSON RECORDS =>", xmlData.length);
+
+//             if (!xmlData.length) {
+//                 return { success: false, message: "No records found from SAP." };
+//             }
+
+//             return await getdatasale(xmlData, compcode);
+//         }
+
+//         if (typeof response.data === "string") {
+//             console.log("SAP returned XML response.");
+//             return {
+//                 success: true,
+//                 message: "SAP returned XML response. XML parsing required.",
+//             };
+//         }
+
+//         return { success: false, message: "Unknown response received from SAP." };
+
+//     } catch (error) {
+//         console.error("SALES API ERROR:", error.code, error.message);
+//         return {
+//             success: false,
+//             error: error.code || "UNKNOWN_ERROR",
+//             message: error.message || "Request failed"
+//         };
+//     }
+// }
+
 async function myTasksale(item, start, end, compcode, config) {
     let date = new Date().toISOString().slice(0, 10).replace(/-/g, "");
     let datastart = date;
@@ -337,17 +424,18 @@ async function myTasksale(item, start, end, compcode, config) {
         date = end;
     }
 
-    const G_variable = config.DBM_Code;
-    const SAP_USER   = config.User_Name;
-    const SAP_PASS   = config.User_Pass;
+    const SAP_USER = config.User_Name;
+    const SAP_PASS = config.User_Pass;
 
-    console.log(`\n[Sales] DBM_Code: ${G_variable} | Comp_DB: ${compcode} | Type: ${item} | ${datastart} → ${date}`);
+    console.log(
+        `\n[Sales] DBM_Code: ${config.DBM_Code} | Comp_DB: ${compcode} | Type: ${item} | ${datastart} → ${date}`
+    );
 
     const filter =
-        `PostingDate ge '${datastart}' and PostingDate le '${date}' and CompanyCode eq '${G_variable}' and SalesType eq '${item}' and Vbeln eq ' '`;
+        `PostingDate ge '${datastart}' and PostingDate le '${date}' and CompanyCode eq '${config.DBM_Code}' and SalesType eq '${item}' and Vbeln eq ' '`;
 
     const url =
-        `https://udaanmobility.vecv.net/sap/opu/odata/sap/ZAPI_SALES_DATA_SRV_01/ItOutputSet?$filter=${encodeURIComponent(filter)}`;
+        `https://udaanmobility.vecv.net/sap/opu/odata/sap/ZAPI_SALES_DATA_SRV_01/ItOutputSet?$format=json&$filter=${encodeURIComponent(filter)}`;
 
     console.log("URL =>", url);
 
@@ -360,51 +448,44 @@ async function myTasksale(item, start, end, compcode, config) {
             proxy: false,
             auth: {
                 username: SAP_USER,
-                password: SAP_PASS,
+                password: SAP_PASS
             },
             headers: {
-                Accept: "application/json, application/xml, application/atom+xml",
-                "User-Agent": "Autovyn-Eicher-API/1.0",
-            },
-            maxBodyLength: Infinity,
-            maxContentLength: Infinity,
-            validateStatus: (status) => status >= 200 && status < 500,
+                Accept: "application/json"
+            }
         });
 
-        console.log("STATUS =>", response.status);
-        console.log("CONTENT-TYPE =>", response.headers["content-type"]);
+        const records = response.data?.d?.results || [];
 
-        if (response.headers["content-type"]?.includes("application/json")) {
-            const xmlData = response.data?.d?.results || [];
-            console.log("TOTAL JSON RECORDS =>", xmlData.length);
+        console.log("Sales Records :", records.length);
 
-            if (!xmlData.length) {
-                return { success: false, message: "No records found from SAP." };
-            }
-
-            return await getdatasale(xmlData, compcode);
-        }
-
-        if (typeof response.data === "string") {
-            console.log("SAP returned XML response.");
-            return {
-                success: true,
-                message: "SAP returned XML response. XML parsing required.",
-            };
-        }
-
-        return { success: false, message: "Unknown response received from SAP." };
+        return await getdatasale(records, compcode);
 
     } catch (error) {
-        console.error("SALES API ERROR:", error.code, error.message);
+        console.error("\n========== SALES SAP API ERROR ==========");
+        console.error("STATUS:", error.response?.status);
+        console.error("STATUS TEXT:", error.response?.statusText);
+
+        console.error(
+            "SAP ERROR BODY:",
+            typeof error.response?.data === "object"
+                ? JSON.stringify(error.response.data, null, 2)
+                : error.response?.data
+        );
+
+        console.error("URL:", error.config?.url);
+        console.error("MESSAGE:", error.message);
+        console.error("=========================================\n");
+
         return {
             success: false,
-            error: error.code || "UNKNOWN_ERROR",
-            message: error.message || "Request failed"
+            status: error.response?.status || 500,
+            error: error.code || "SALES_API_ERROR",
+            message: error.message,
+            sapError: error.response?.data || null
         };
     }
 }
-
 // ════════════════════════════════════════════════════════
 // ✅ SAP API - Purchase
 // ════════════════════════════════════════════════════════
@@ -459,6 +540,54 @@ async function myTaskPurchase(item, start, end, compcode, config) {
 // ════════════════════════════════════════════════════════
 // ✅ SAP API - Warranty
 // ════════════════════════════════════════════════════════
+// async function myTaskwarranty(start, end, compcode, config) {
+//     let date = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+//     let datastart = date;
+
+//     if (start && end) {
+//         datastart = start;
+//         date = end;
+//     }
+
+//     const SAP_USER = config.User_Name;
+//     const SAP_PASS = config.User_Pass;
+
+//     console.log(`\n[Warranty] CompCode: ${compcode} | ${datastart} → ${date}`);
+
+//     const filter =
+//         `Zdate ge '${datastart}' and Zdate le '${date}' and ZclaimNo eq '' and Zbukrs eq 'C001'`;
+
+//     const url =
+//         `https://udaanmobility.vecv.net/sap/opu/odata/sap/ZAPI_WARRANTY_DETAILS_SRV/ET_DATASet?$format=json&$filter=${encodeURIComponent(filter)}`;
+
+//     console.log("URL =>", url);
+
+//     try {
+//         const response = await axios({
+//             method: "GET",
+//             url,
+//             httpsAgent,
+//             timeout: 120000,
+//             proxy: false,
+//             auth: {
+//                 username: SAP_USER,
+//                 password: SAP_PASS
+//             },
+//             headers: { Accept: "application/json" }
+//         });
+
+//         const records = response.data?.d?.results || [];
+//         console.log("Warranty Records :", records.length);
+
+//         return await getdatawarranty(records, compcode);
+
+//     } catch (error) {
+//         console.error("Warranty API Error:", error.response?.status, error.message);
+//         return { success: false, message: error.message };
+//     }
+// }
+
+
 async function myTaskwarranty(start, end, compcode, config) {
     let date = new Date().toISOString().slice(0, 10).replace(/-/g, "");
     let datastart = date;
@@ -471,7 +600,9 @@ async function myTaskwarranty(start, end, compcode, config) {
     const SAP_USER = config.User_Name;
     const SAP_PASS = config.User_Pass;
 
-    console.log(`\n[Warranty] CompCode: ${compcode} | ${datastart} → ${date}`);
+    console.log(
+        `\n[Warranty] CompCode: ${compcode} | DBM_Code: ${config.DBM_Code} | ${datastart} → ${date}`
+    );
 
     const filter =
         `Zdate ge '${datastart}' and Zdate le '${date}' and ZclaimNo eq '' and Zbukrs eq 'C001'`;
@@ -486,23 +617,46 @@ async function myTaskwarranty(start, end, compcode, config) {
             method: "GET",
             url,
             httpsAgent,
-            timeout: 120000,
+            timeout: 300000,
             proxy: false,
             auth: {
                 username: SAP_USER,
                 password: SAP_PASS
             },
-            headers: { Accept: "application/json" }
+            headers: {
+                Accept: "application/json"
+            }
         });
 
         const records = response.data?.d?.results || [];
+
         console.log("Warranty Records :", records.length);
 
         return await getdatawarranty(records, compcode);
 
     } catch (error) {
-        console.error("Warranty API Error:", error.response?.status, error.message);
-        return { success: false, message: error.message };
+        console.error("\n========== WARRANTY SAP API ERROR ==========");
+        console.error("STATUS:", error.response?.status);
+        console.error("STATUS TEXT:", error.response?.statusText);
+
+        console.error(
+            "SAP ERROR BODY:",
+            typeof error.response?.data === "object"
+                ? JSON.stringify(error.response.data, null, 2)
+                : error.response?.data
+        );
+
+        console.error("URL:", error.config?.url);
+        console.error("MESSAGE:", error.message);
+        console.error("============================================\n");
+
+        return {
+            success: false,
+            status: error.response?.status || 500,
+            error: error.code || "WARRANTY_API_ERROR",
+            message: error.message,
+            sapError: error.response?.data || null
+        };
     }
 }
 
@@ -1600,6 +1754,281 @@ exports.getGodownMst = async function (req, res) {
         if (sequelize) await sequelize.close();
     }
 };
+
+
+
+
+
+exports.runSchedulerByDateRange = async (req, res) => {
+    let dealerSequelize;
+
+    try {
+        const { fromDate, toDate } = req.body || {};
+
+        const compcode =
+            req.headers.compcode?.trim() ||
+            req.body?.compcode?.trim();
+
+        // =====================================
+        // VALIDATION
+        // =====================================
+
+        if (!compcode) {
+            return res.status(400).json({
+                success: false,
+                message: "compcode is required"
+            });
+        }
+
+        if (!fromDate || !toDate) {
+            return res.status(400).json({
+                success: false,
+                message: "fromDate and toDate are required"
+            });
+        }
+
+        const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+
+        const isValidDate = (date) => {
+            if (typeof date !== "string" || !dateRegex.test(date)) {
+                return false;
+            }
+
+            const parsed = new Date(`${date}T00:00:00.000Z`);
+
+            return (
+                !Number.isNaN(parsed.getTime()) &&
+                parsed.toISOString().slice(0, 10) === date
+            );
+        };
+
+        if (!isValidDate(fromDate) || !isValidDate(toDate)) {
+            return res.status(400).json({
+                success: false,
+                message: "Date format must be YYYY-MM-DD"
+            });
+        }
+
+        if (fromDate > toDate) {
+            return res.status(400).json({
+                success: false,
+                message: "fromDate cannot be greater than toDate"
+            });
+        }
+
+        // SAP date format: YYYYMMDD
+        const start = fromDate.replace(/-/g, "");
+        const end = toDate.replace(/-/g, "");
+
+        console.log("\n================================");
+        console.log("VECV DATE RANGE SYNC STARTED");
+        console.log("Dealer :", compcode);
+        console.log("From   :", start);
+        console.log("To     :", end);
+        console.log("================================");
+
+        // =====================================
+        // DATABASE CONNECTION
+        // =====================================
+
+        dealerSequelize = await dbname(
+            {
+                query: "",
+                headers: {
+                    compcode,
+                    name: "date-range-sync"
+                }
+            },
+            compcode
+        );
+
+        // =====================================
+        // FETCH ACTIVE CONFIGURATIONS
+        // =====================================
+
+        const configs = await getActiveVecvConfigs(dealerSequelize);
+
+        if (!configs || configs.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: `No active VECV configuration found for ${compcode}`
+            });
+        }
+
+        const summary = [];
+
+        // =====================================
+        // HELPER: SAFE TASK EXECUTION
+        // =====================================
+
+        const executeTask = async (taskName, taskFunction) => {
+            try {
+                console.log(`\n[STARTED] ${taskName}`);
+
+                const result = await taskFunction();
+
+                console.log(`[COMPLETED] ${taskName}`, result);
+
+                return result;
+
+            } catch (error) {
+                console.error(`\n[FAILED] ${taskName}:`, error);
+
+                return {
+                    success: false,
+                    error: error.code || "TASK_FAILED",
+                    status: error.response?.status || 500,
+                    message: error.message,
+                    sapError: error.response?.data || null
+                };
+            }
+        };
+
+        // =====================================
+        // PROCESS ALL ACTIVE CONFIGURATIONS
+        // =====================================
+
+        for (const config of configs) {
+
+            console.log("\n--------------------------------");
+            console.log("Processing DBM Code:", config.DBM_Code);
+            console.log("--------------------------------");
+
+            const result = {
+                DBM_Code: config.DBM_Code,
+                User_Name: config.User_Name,
+                sales: {},
+                purchase: {},
+                warranty: {}
+            };
+
+            // =================================
+            // SALES
+            // =================================
+
+            result.sales.vehicleSales = await executeTask(
+                "Vehicle Sales",
+                () => myTasksale("01", start, end, compcode, config)
+            );
+
+            result.sales.workshopSales = await executeTask(
+                "Workshop Sales",
+                () => myTasksale("03", start, end, compcode, config)
+            );
+
+            result.sales.counterSales = await executeTask(
+                "Counter Sales",
+                () => myTasksale("04", start, end, compcode, config)
+            );
+
+            // =================================
+            // PURCHASE
+            // =================================
+
+            result.purchase.vehiclePurchase = await executeTask(
+                "Vehicle Purchase",
+                () => myTaskPurchase("1", start, end, compcode, config)
+            );
+
+            result.purchase.sparePartsPurchase = await executeTask(
+                "Spare Parts Purchase",
+                () => myTaskPurchase("2", start, end, compcode, config)
+            );
+
+            // =================================
+            // WARRANTY
+            // =================================
+
+            result.warranty = await executeTask(
+                "Warranty",
+                () => myTaskwarranty(start, end, compcode, config)
+            );
+
+            summary.push(result);
+        }
+
+        // =====================================
+        // FINAL STATUS
+        // =====================================
+
+        const allTasks = summary.flatMap(item => [
+            ...Object.values(item.sales || {}),
+            ...Object.values(item.purchase || {}),
+            item.warranty
+        ]);
+
+        const failedTasks = allTasks.filter(task =>
+            task &&
+            typeof task === "object" &&
+            task.success === false
+        );
+
+        const totalTasks = allTasks.length;
+        const successfulTasks = totalTasks - failedTasks.length;
+
+        const hasFailures = failedTasks.length > 0;
+
+        console.log("\n================================");
+        console.log("VECV DATE RANGE SYNC COMPLETED");
+        console.log("Total Tasks   :", totalTasks);
+        console.log("Success Tasks :", successfulTasks);
+        console.log("Failed Tasks  :", failedTasks.length);
+        console.log("================================");
+
+        return res.status(hasFailures ? 207 : 200).json({
+            success: !hasFailures,
+
+            message: hasFailures
+                ? "VECV date range sync completed with some failures"
+                : "VECV date range sync completed successfully",
+
+            compcode,
+
+            dateRange: {
+                fromDate,
+                toDate
+            },
+
+            totalConfigs: configs.length,
+
+            taskSummary: {
+                total: totalTasks,
+                successful: successfulTasks,
+                failed: failedTasks.length
+            },
+
+            summary
+        });
+
+    } catch (error) {
+
+        console.error("\n========== DATE RANGE SYNC ERROR ==========");
+        console.error(error);
+        console.error("============================================");
+
+        return res.status(500).json({
+            success: false,
+            message: "VECV date range sync failed",
+            error: error.message
+        });
+
+    } finally {
+
+        if (dealerSequelize) {
+            try {
+                await dealerSequelize.close();
+                console.log("Date Range DB Connection Closed");
+            } catch (closeError) {
+                console.error(
+                    "DB Connection Close Error:",
+                    closeError.message
+                );
+            }
+        }
+    }
+};
+
+
 
 // ════════════════════════════════════════════════════════
 // ✅ Exports

@@ -6,8 +6,17 @@ const { QueryTypes } = require("sequelize");
 
 let axios;
 try { axios = require("axios"); } catch (_) {}
-const { dbname } = require("../utils/dbconfig");
+const { dbname, isAIReadOnlyConfigured, getPoolStats, getAISqlTimeoutMs } = require("../../utils/dbconfig");
 const { randomUUID } = require("crypto");
+let langsmithService = null;
+try {
+  langsmithService = require("./services/langsmith/langsmithService").langsmithService;
+} catch (_) {
+  try {
+    langsmithService = require("../../services/langsmith/langsmithService").langsmithService;
+  } catch (_) {}
+}
+const { sanitizeClientErrorMessage, sanitizeText: redactSecurityText } = require("../../utils/securityRedactor");
 
 // ── V6 Enterprise AI Copilot Engine Integration ──
 let AI_V6 = null;
@@ -15,6 +24,17 @@ try {
   AI_V6 = require("./aiservices2");
 } catch (err) {
   console.warn("[aiservices] aiservices2 load notice:", err?.message);
+}
+
+let HierarchicalMemoryEngine = null;
+try {
+  HierarchicalMemoryEngine = require("./services/memory/HierarchicalMemoryEngine");
+} catch (err) {
+  try {
+    HierarchicalMemoryEngine = require("../../services/memory/HierarchicalMemoryEngine");
+  } catch (err2) {
+    console.warn("[aiservices] HierarchicalMemoryEngine load notice:", err?.message);
+  }
 }
 
 // ── Global Central AI Database Multi-Tenant Resolution ──
@@ -521,43 +541,138 @@ const safeJSONParse = (val, fallback = null) => {
   }
 };
 
-const buildUserContext = exports.buildUserContext = (req) => {
-  let user = req.user;
-  if (!user) {
-    const rawToken = req.headers?.authorization || req.headers?.token || req.headers?.['x-access-token'];
-    if (rawToken) {
-      const token = String(rawToken).startsWith("Bearer ") ? String(rawToken).slice(7) : String(rawToken);
+const getDefaultCompCode = () =>
+  String(process.env.DEFAULT_COMP_CODE || process.env.DEFAULT_COMPCODE || "AUTOVYN").trim().toUpperCase() || "AUTOVYN";
+
+const requireAIContext = exports.requireAIContext = async (req, { requirePrivileged = false, actionLabel = "this operation" } = {}) => {
+  const user = buildUserContext(req);
+  if (!user?.authenticated) {
+    throw new ApiError(401, user?.authError || "Authentication required");
+  }
+  if (user?.tenantMismatch) {
+    throw new ApiError(403, "Forbidden: Cross-tenant access denied");
+  }
+  const sequelize = await dbname(req, user.compcode);
+  if (!sequelize?.query) {
+    throw new ApiError(500, "Database connection not available");
+  }
+  if (AI_V6?.enrichUserContextFromDB) {
+    try {
+      await AI_V6.enrichUserContextFromDB(user, sequelize);
+    } catch (_) {}
+  }
+  if (requirePrivileged && !user.isAdmin && !user.isHR) {
+    throw new ApiError(403, `Forbidden: Admin or HR authorization required for ${actionLabel}`);
+  }
+  return { user, sequelize };
+};
+
+const sendAIServiceError = (res, tag, err) => {
+  const statusCode = Number(err?.statusCode || err?.status) || 500;
+  const safeMsg = sanitizeErrorTextLocal(err?.message || extractAIErrMsg(err));
+  console.error(`[aiservices.${tag}] (${statusCode}):`, safeMsg);
+  if (res && typeof res.status === "function" && !res.headersSent) {
+    return res.status(statusCode).json({
+      success: false,
+      message: sanitizeClientErrorMessage(err, statusCode),
+    });
+  }
+  return null;
+};
+
+const sanitizeErrorTextLocal = (text) => {
+  const base = AI_V6?.sanitizeSensitiveText ? AI_V6.sanitizeSensitiveText(text) : text;
+  return redactSecurityText(base);
+};
+
+const buildUserContext = exports.buildUserContext = (req, opts = {}) => {
+  if (AI_V6?.buildUserContext) {
+    return AI_V6.buildUserContext(req, opts);
+  }
+  const rawToken = req?.headers?.authorization || req?.headers?.token || req?.headers?.["x-access-token"];
+  let user = null;
+  let authenticated = false;
+  let authError = null;
+
+  if (rawToken) {
+    const token = String(rawToken).startsWith("Bearer ") ? String(rawToken).slice(7).trim() : String(rawToken).trim();
+    const secret = process.env.SECRET_KEY || process.env.JWT_ACCESS_SECRET;
+    if (!secret) {
+      authError = "JWT_SECRET_MISSING";
+    } else {
       try {
-        user = jwt.verify(token, process.env.SECRET_KEY);
-      } catch (_) {
-        try {
-          user = jwt.decode(token);
-        } catch (_) {}
+        user = jwt.verify(token, secret);
+        authenticated = Boolean(user && typeof user === "object");
+      } catch (verifyErr) {
+        authError = verifyErr?.name === "TokenExpiredError" ? "TOKEN_EXPIRED" : "INVALID_TOKEN";
       }
     }
+  } else if (req?.user && typeof req.user === "object" && (req.user.User_Code ?? req.user.userCode ?? req.user.userId ?? req.user.id)) {
+    user = req.user;
+    authenticated = true;
+  } else {
+    authError = "MISSING_TOKEN";
   }
 
-  const rawRole = normalizeValue(user?.role || user?.appRole || req.body?.role || req.headers?.role || "EMPLOYEE").toUpperCase();
-  const rawUserCode = user?.userCode ?? user?.User_Code ?? user?.userId ?? user?.User_Id ?? user?.SRNO ?? user?.UTD ?? user?.id ?? req.body?.userId ?? req.body?.userCode ?? "1";
-  const numericUserId = toPositiveInteger(rawUserCode) || 1;
+  const defaultComp = getDefaultCompCode();
+  const requestedComp = normalizeValue(
+    req?.headers?.compcode || req?.headers?.["x-comp-code"] || req?.body?.compcode || req?.query?.compcode || defaultComp
+  ).toUpperCase() || defaultComp;
+  const jwtCompcode = normalizeValue(user?.compcode || user?.CompCode || user?.Comp_Code || "").toUpperCase() || null;
+  const tenantMismatch = Boolean(authenticated && jwtCompcode && requestedComp && jwtCompcode !== requestedComp);
+  const effectiveComp = jwtCompcode || requestedComp || defaultComp;
+
+  if (!authenticated) {
+    return {
+      authenticated: false,
+      authError,
+      numericUserId: null,
+      userId: null,
+      employeeCode: null,
+      userCode: null,
+      userName: "Anonymous",
+      role: "ANONYMOUS",
+      roleFlag: 0,
+      isAdmin: false,
+      compcode: effectiveComp,
+      requestedCompCode: requestedComp,
+      jwtCompcode: null,
+      tenantMismatch: false,
+      location: null,
+      multiLoc: null,
+      roleResolvedFromDB: false
+    };
+  }
+
+  const rawRole = normalizeValue(user?.role || user?.appRole || (Array.isArray(user?.rights) ? "" : "") || "").toUpperCase();
+  const rawUserCode = user?.userCode ?? user?.User_Code ?? user?.userId ?? user?.User_Id ?? user?.SRNO ?? user?.UTD ?? user?.id ?? null;
+  const numericUserId = toPositiveInteger(rawUserCode);
   const employeeCode = normalizeValue(
-    user?.EMPCODE ?? user?.EmpCode ?? user?.empCode ?? user?.employeeCode ?? req.body?.EMPCODE ?? req.body?.EmpCode ?? req.body?.empCode ?? req.body?.employeeCode ?? ""
-  ) || null;
+    user?.EMPCODE ?? user?.EmpCode ?? user?.empCode ?? user?.employeeCode ?? ""
+  ).toUpperCase() || null;
 
-  const inferredRoleFlag = rawRole === "SUPER_ADMIN" ? 1 : rawRole === "ADMIN" ? 2 : rawRole === "PROJECT_MANAGER" ? 3 : 0;
-  const context = {
-    numericUserId,
-    userId: numericUserId,
+  const isAdmin = ["ADMIN", "SUPER_ADMIN", "SUPERADMIN", "HR_ADMIN", "HR"].includes(rawRole) || Number(user?.roleFlag ?? user?.RoleFlag ?? 0) === 1 || Number(user?.roleFlag ?? user?.RoleFlag ?? 0) === 2;
+  const inferredRoleFlag = rawRole === "SUPER_ADMIN" || rawRole === "SUPERADMIN" ? 1 : (isAdmin ? 2 : 0);
+
+  return {
+    authenticated: true,
+    authError: null,
+    numericUserId: numericUserId || null,
+    userId: numericUserId || null,
     employeeCode,
-    userCode: employeeCode || (numericUserId ? String(numericUserId) : String(rawUserCode)),
-    userName: normalizeValue(user?.userName ?? user?.name ?? user?.User_Name ?? req.body?.userName ?? req.body?.name ?? "Enterprise User") || "Enterprise User",
+    userCode: employeeCode || (numericUserId ? String(numericUserId) : (rawUserCode ? String(rawUserCode).trim() : null)),
+    userName: normalizeValue(user?.userName ?? user?.name ?? user?.User_Name ?? "Authenticated User") || "Authenticated User",
     role: rawRole || "EMPLOYEE",
-    roleFlag: Number(user?.roleFlag ?? user?.RoleFlag ?? req.body?.roleFlag ?? inferredRoleFlag),
-    compcode: normalizeValue(user?.compcode || req.headers?.compcode || req.headers?.["x-comp-code"] || req.body?.compcode || process.env.DEFAULT_COMPCODE || "AUTOVYN") || "AUTOVYN",
-    location: normalizeValue(user?.LOCATION ?? user?.location ?? req.body?.location ?? "") || null,
+    roleFlag: Number(user?.roleFlag ?? user?.RoleFlag ?? inferredRoleFlag),
+    isAdmin,
+    compcode: effectiveComp,
+    requestedCompCode: requestedComp,
+    jwtCompcode,
+    tenantMismatch,
+    location: normalizeValue(user?.LOCATION ?? user?.location ?? "") || null,
+    multiLoc: normalizeValue(user?.Multi_loc ?? user?.multiLoc ?? "") || null,
+    roleResolvedFromDB: Boolean(rawRole)
   };
-
-  return context;
 };
 
 
@@ -573,17 +688,67 @@ const askERPAssistant = exports.askERPAssistant = async (req, payload = {}) => {
   if (!message) throw new ApiError(400, "message is required");
 
   console.log("\n======================================================");
-  console.log("❓ [AI-QUESTION]:", message);
+  console.log("❓ [AI-QUESTION]:", sanitizeErrorTextLocal(message));
 
-  // ── User context ──────────────────────────────────────────────────────────
-  const userContext = buildUserContext(req);
-  if (!userContext.numericUserId) {
-    throw new ApiError(401, "Valid numeric user ID is unavailable");
+  // ── User context (Relaxed for AI query when AI_QUERY_BYPASS_AUTH is not false) ───
+  const isBypass = process.env.AI_QUERY_BYPASS_AUTH !== "false";
+  let userContext = buildUserContext(req, { bypassAuth: isBypass });
+  if (!isBypass) {
+    if (!userContext.authenticated) {
+      throw new ApiError(401, "Authentication required to access ERP AI Assistant");
+    }
+    if (userContext.tenantMismatch) {
+      throw new ApiError(403, "Tenant mismatch detected between token and request scope");
+    }
+    if (!userContext.numericUserId && !userContext.userCode) {
+      throw new ApiError(401, "Valid authenticated user identity is unavailable");
+    }
+  } else {
+    const fallbackComp = userContext.compcode || userContext.requestedCompCode || getDefaultCompCode() || "AUTOVYN";
+    userContext.authenticated = true;
+    userContext.tenantMismatch = false;
+    userContext.authError = null;
+    userContext.compcode = fallbackComp;
+    userContext.requestedCompCode = fallbackComp;
+    userContext.jwtCompcode = fallbackComp;
+    userContext.userCode = userContext.userCode || "ADMIN";
+    userContext.userId = userContext.userId || 1;
+    userContext.numericUserId = userContext.numericUserId || 1;
+    userContext.userName = userContext.userName && userContext.userName !== "Anonymous" ? userContext.userName : "Admin User";
+    userContext.role = userContext.role && userContext.role !== "ANONYMOUS" ? userContext.role : "ADMIN";
+    userContext.roleFlag = userContext.roleFlag || 1;
+    userContext.isAdmin = true;
+    userContext.isHR = true;
   }
+
+  // ── LangSmith Root Trace Initialization (Fail-Safe) ───────────────────────
+  let trace = null;
+  try {
+    trace = langsmithService.startTrace({
+      name: "autovyn_erp_assistant",
+      runType: "chain",
+      inputs: { operation: "query", message },
+      metadata: {
+        conversationId: payload.conversationId || req.body?.conversationId,
+        endpoint: req?.originalUrl || req?.url || "/ai/query",
+        method: req?.method || "POST",
+      },
+      tags: ["autovyn-erp", "ai-assistant", userContext.compcode],
+      userContext,
+    });
+    payload._langsmithTrace = trace;
+    if (req.body) req.body._langsmithTrace = trace;
+  } catch (_) {}
 
   // ── DB connection (Tenant ERP DB) ─────────────────────────────────────────
   const sequelize = await dbname(req, userContext.compcode);
   if (!sequelize?.query) throw new ApiError(500, "Database connection failed");
+
+  if (AI_V6?.enrichUserContextFromDB) {
+    try {
+      await AI_V6.enrichUserContextFromDB(userContext, sequelize);
+    } catch (_) {}
+  }
 
   // ── Global AI Central DB Connection ───────────────────────────────────────
   const globalSequelize = await getGlobalAISequelize(req, sequelize);
@@ -672,11 +837,74 @@ const askERPAssistant = exports.askERPAssistant = async (req, payload = {}) => {
           console.warn("[aiservices] Non-fatal assistant message save error:", asstMsgErr?.message);
         }
 
+        // ACIME: Schedule asynchronous rolling session summary update (non-blocking)
+        const memoryEngine = AI_V6?.HierarchicalMemoryEngine || HierarchicalMemoryEngine;
+        if (memoryEngine?.generateRollingSessionSummary) {
+          setImmediate(() => {
+            memoryEngine.generateRollingSessionSummary({
+              userContext,
+              conversationId,
+              sequelize
+            }).catch((sumErr) => {
+              console.warn("[ACIME-Summary] Async background summary notice:", sumErr?.message);
+            });
+          });
+        }
+
+        // Mem0 OSS: Queue durable background semantic memory extraction (MSSQL Outbox backed)
+        if (!v6Result.isBlocked && v6Result.success !== false && memoryEngine?.mem0MemoryService?.queueMemoryExtraction) {
+          memoryEngine.mem0MemoryService.queueMemoryExtraction({
+            userContext,
+            conversationId,
+            userMessage: message,
+            assistantMessage: v6Result.answer || v6Result.message || "",
+            intent: v6Result.intent || "",
+            sequelize
+          }).catch((mem0Err) => {
+            console.warn("[Mem0-Extraction] Async outbox queue notice:", sanitizeErrorTextLocal(mem0Err?.message));
+          });
+        }
+
+        // End LangSmith root trace successfully
+        if (trace) {
+          trace.end({
+            outputs: {
+              answer: v6Result.answer || v6Result.message,
+              intent: v6Result.intent,
+              mode: v6Result.mode,
+              rowCount: v6Result.query?.rowCount || (Array.isArray(v6Result.data) ? v6Result.data.length : 0),
+              cached: Boolean(v6Result.cached),
+              confidence: v6Result.confidence,
+            },
+            metadata: {
+              executionTimeMs: Date.now() - startedAt,
+              model: v6Result.model || "gpt-4o-mini",
+              tablesUsed: v6Result.query?.tablesUsed || [],
+            }
+          }).catch(() => {});
+        }
+
         return v6Result;
       }
     } catch (v6Error) {
-      console.error("[aiservices] V6 Copilot execution notice:", v6Error?.message || v6Error);
-      const friendlyErrorMsg = `AutoVyn ERP AI processing issue: ${v6Error?.message || "An unexpected error occurred while processing query."}`;
+      const errStatus = Number(v6Error?.statusCode || v6Error?.status || 0);
+      const safeErrMsg = sanitizeErrorTextLocal(v6Error?.message || "An unexpected error occurred while processing query.");
+      console.error("[aiservices] V6 Copilot execution notice:", safeErrMsg);
+      if ([400, 401, 403, 429, 503, 504].includes(errStatus)) {
+        throw v6Error;
+      }
+      if (trace) {
+        trace.error(new Error(safeErrMsg), {
+          outputs: {
+            success: false,
+            error: safeErrMsg
+          },
+          metadata: {
+            executionTimeMs: Date.now() - startedAt
+          }
+        }).catch(() => {});
+      }
+      const friendlyErrorMsg = `AutoVyn ERP AI processing issue: ${safeErrMsg}`;
       try {
         await saveConversationMessage({
           sequelize,
@@ -686,8 +914,8 @@ const askERPAssistant = exports.askERPAssistant = async (req, payload = {}) => {
           routeType: "ERROR",
           modelName: "system",
           responseTimeMs: Date.now() - startedAt,
-          createdBy: String(userContext.numericUserId),
-          metadata: { error: v6Error?.message }
+          createdBy: String(userContext.numericUserId || userContext.userCode || "system"),
+          metadata: { error: safeErrMsg }
         });
       } catch (_) {}
 
@@ -696,7 +924,7 @@ const askERPAssistant = exports.askERPAssistant = async (req, payload = {}) => {
         conversationId,
         answer: friendlyErrorMsg,
         mode: "ERROR",
-        error: v6Error?.message,
+        error: safeErrMsg,
         data: [],
         query: { sql: null, tablesUsed: [], rowCount: 0, executionTimeMs: Date.now() - startedAt },
         responseTimeMs: Date.now() - startedAt
@@ -709,7 +937,14 @@ const askERPAssistant = exports.askERPAssistant = async (req, payload = {}) => {
 
 
 const listUserConversations = exports.listUserConversations = async ({ req, limit = 25, offset = 0, page = 1 }) => {
-  const user = buildUserContext(req);
+  const isBypass = process.env.AI_QUERY_BYPASS_AUTH !== "false";
+  const user = req?.aiUserContext || buildUserContext(req, { bypassAuth: isBypass });
+  if (!user.authenticated || !user.numericUserId) {
+    throw new ApiError(401, "Authentication required");
+  }
+  if (user.tenantMismatch) {
+    throw new ApiError(403, "Tenant mismatch detected");
+  }
   const sequelize = await dbname(req, user.compcode);
 
   const parsedLimit = Math.max(1, Math.min(Number(req?.query?.limit || req?.body?.limit || limit) || 25, 100));
@@ -757,7 +992,14 @@ const listUserConversations = exports.listUserConversations = async ({ req, limi
 };
 
 const getConversationMessages = exports.getConversationMessages = async ({ req, conversationId }) => {
-  const user = buildUserContext(req);
+  const isBypass = process.env.AI_QUERY_BYPASS_AUTH !== "false";
+  const user = req?.aiUserContext || buildUserContext(req, { bypassAuth: isBypass });
+  if (!user.authenticated || !user.numericUserId) {
+    throw new ApiError(401, "Authentication required");
+  }
+  if (user.tenantMismatch) {
+    throw new ApiError(403, "Tenant mismatch detected");
+  }
   const sequelize = await dbname(req, user.compcode);
 
   const cleanConvId = String(conversationId || "").trim();
@@ -1592,19 +1834,15 @@ const resolveDocumentText = async ({ document, req }) => {
  * - Updates AI_Knowledge_Document_Tbl RAG fields
  */
 const indexExistingDocument = exports.indexExistingDocument = async ({ req, documentId, force = false }) => {
-  const user = buildUserContext(req);
-
-  if (![1, 2].includes(Number(user.roleFlag))) {
-    throw new ApiError(403, "Only administrators can index knowledge documents");
-  }
+  const { user, sequelize } = await requireAIContext(req, {
+    requirePrivileged: true,
+    actionLabel: "indexing knowledge documents",
+  });
 
   const docIdNum = Number(documentId);
   if (!Number.isInteger(docIdNum) || docIdNum <= 0) {
     throw new ApiError(400, "Valid documentId is required");
   }
-
-  const sequelize = await dbname(req, user.compcode);
-  if (!sequelize?.query) throw new ApiError(500, "Database connection failed");
 
   await ensureKnowledgeCollection();
 
@@ -1829,8 +2067,10 @@ const indexExistingDocument = exports.indexExistingDocument = async ({ req, docu
 
 
 const getKnowledgeDocumentStatus = exports.getKnowledgeDocumentStatus = async ({ req, documentId }) => {
-  const user = buildUserContext(req);
-  const sequelize = await dbname(req, user.compcode);
+  const { user, sequelize } = await requireAIContext(req, {
+    requirePrivileged: true,
+    actionLabel: "viewing knowledge document status",
+  });
   const rows = await sequelize.query(
     `SELECT TOP 1 [UTD], [Title], [Module_Name], [Document_Type], [Source_Name], [Source_Reference],
             [RAG_Status], [RAG_Error], [RAG_Chunk_Count], [RAG_Processed_At], [RAG_Index_Version], [Is_Active]
@@ -1843,9 +2083,10 @@ const getKnowledgeDocumentStatus = exports.getKnowledgeDocumentStatus = async ({
 };
 
 const deactivateKnowledgeDocument = exports.deactivateKnowledgeDocument = async ({ req, documentId, hardDelete = false }) => {
-  const user = buildUserContext(req);
-  if (![1, 2].includes(Number(user.roleFlag))) throw new ApiError(403, "Only administrators can deactivate knowledge documents");
-  const sequelize = await dbname(req, user.compcode);
+  const { user, sequelize } = await requireAIContext(req, {
+    requirePrivileged: true,
+    actionLabel: "deactivating knowledge documents",
+  });
 
   const existing = await sequelize.query(
     `SELECT TOP 1 [UTD] FROM [dbo].[AI_Knowledge_Document_Tbl]
@@ -1866,8 +2107,10 @@ const deactivateKnowledgeDocument = exports.deactivateKnowledgeDocument = async 
 };
 
 const listKnowledgeDocuments = exports.listKnowledgeDocuments = async ({ req, query = {} }) => {
-  const user = buildUserContext(req);
-  const sequelize = await dbname(req, user.compcode);
+  const { user, sequelize } = await requireAIContext(req, {
+    requirePrivileged: true,
+    actionLabel: "listing knowledge documents",
+  });
   const search = String(query.search || "").trim();
   const moduleName = String(query.module || "").trim();
   const docType = String(query.type || "").trim();
@@ -1895,8 +2138,10 @@ const listKnowledgeDocuments = exports.listKnowledgeDocuments = async ({ req, qu
 };
 
 const getKnowledgeDocumentDetail = exports.getKnowledgeDocumentDetail = async ({ req, documentId }) => {
-  const user = buildUserContext(req);
-  const sequelize = await dbname(req, user.compcode);
+  const { user, sequelize } = await requireAIContext(req, {
+    requirePrivileged: true,
+    actionLabel: "viewing knowledge document details",
+  });
   const sqlDoc = "SELECT TOP 1 D.[UTD] AS documentId, D.[Module_Name] AS moduleName, D.[Document_Type] AS documentType, D.[Title] AS title, D.[Source_Name] AS sourceName, D.[Source_Reference] AS sourceReference, D.[Content] AS content, D.[Is_Active] AS isActive, CONVERT(VARCHAR(19), D.[Created_At], 120) AS createdAt FROM [dbo].[AI_Knowledge_Document_Tbl] D WITH (NOLOCK) WHERE D.[UTD] = :documentId AND D.[Comp_Code] = :compCode";
   const rows = await sequelize.query(sqlDoc, { replacements: { documentId, compCode: user.compcode }, type: QueryTypes.SELECT });
   if (!rows.length) throw new ApiError(404, "Knowledge document was not found");
@@ -2134,17 +2379,14 @@ const buildQdrantPoints = ({ documentId, compCode, values, chunks, embeddings, i
   }));
 
 const saveManualKnowledge = exports.saveManualKnowledge = async ({ req, payload = {} }) => {
-  const userContext = buildUserContext(req);
-  assertAdministrator(userContext);
+  const { user: userContext, sequelize } = await requireAIContext(req, {
+    requirePrivileged: true,
+    actionLabel: "creating manual AI knowledge",
+  });
 
   const values = validatePayload(payload);
   const compCode = userContext.compcode;
   const loginUser = getLoginUser(userContext);
-  const sequelize = await dbname(req, compCode);
-
-  if (!sequelize || typeof sequelize.query !== "function") {
-    throw new ApiError(500, "Database connection could not be created");
-  }
 
   values.content = await autoEnrichContentWithLiveSchema({ sequelize, values });
   if (!values.content) {
@@ -2388,24 +2630,49 @@ const deleteDocumentPoints = exports.deleteDocumentPoints = async ({ compCode, d
 
 const qdrantHealth = exports.qdrantHealth = async () => {
   const start = Date.now();
-  const collection = await ensureKnowledgeCollection();
-  const info = await getQdrantClient().getCollection(collection);
+  const collection = getKnowledgeCollectionName();
+  const client = getQdrantClient();
+  const listRes = await client.getCollections();
+  const existingNames = (listRes?.collections || []).map((c) => c.name);
+  const collectionExists = existingNames.includes(collection);
 
+  if (!collectionExists) {
+    return {
+      status: "DEGRADED",
+      reachable: true,
+      collection,
+      collectionExists: false,
+      latencyMs: Date.now() - start,
+      pointsCount: 0,
+      vectorSize: null,
+    };
+  }
+
+  const info = await client.getCollection(collection);
   return {
     status: "UP",
-    latencyMs: Date.now() - start,
+    reachable: true,
     collection,
+    collectionExists: true,
+    latencyMs: Date.now() - start,
     pointsCount: info?.points_count ?? null,
-    vectorSize: info?.config?.params?.vectors?.dense?.size ?? null,
+    vectorSize: info?.config?.params?.vectors?.dense?.size ?? info?.config?.params?.vectors?.size ?? null,
   };
 };
+
+exports.isAIReadOnlyConfigured = isAIReadOnlyConfigured;
+exports.getPoolStats = getPoolStats;
+exports.getAISqlTimeoutMs = getAISqlTimeoutMs;
 
 
 const syncSchemaIntelligence = exports.syncSchemaIntelligence = async function (req, res) {
   let sequelize = null;
   try {
-    const compCode = String(process.env.DEFAULT_COMPCODE || req?.headers?.compcode || "").trim();
-    sequelize = await dbname(req, compCode);
+    const ctx = await requireAIContext(req, {
+      requirePrivileged: true,
+      actionLabel: "synchronizing schema intelligence",
+    });
+    sequelize = ctx.sequelize;
 
     const globalSequelize = await getGlobalAISequelize(req, sequelize);
     const targetSeq = globalSequelize || sequelize;
@@ -2521,9 +2788,8 @@ const syncSchemaIntelligence = exports.syncSchemaIntelligence = async function (
     }
     return { tablesCount: tables.length, columnsCount: columns.length, fksCount: fks.length };
   } catch (error) {
-    console.error("[AI-SCHEMA-SYNC] Error:", error?.message);
     if (res && typeof res.status === "function") {
-      return res.status(500).json({ success: false, message: "Schema synchronization failed", error: error.message });
+      return sendAIServiceError(res, "syncSchemaIntelligence", error);
     }
     throw error;
   }
@@ -2534,8 +2800,10 @@ const syncSchemaIntelligence = exports.syncSchemaIntelligence = async function (
  */
 exports.getSchemaTables = async function (req, res) {
   try {
-    const compCode = String(process.env.DEFAULT_COMPCODE || req.headers?.compcode || "").trim();
-    const sequelize = await dbname(req, compCode);
+    const { sequelize } = await requireAIContext(req, {
+      requirePrivileged: true,
+      actionLabel: "viewing schema tables",
+    });
     const globalSequelize = await getGlobalAISequelize(req, sequelize);
     const targetSeq = globalSequelize || sequelize;
     const search = String(req.query?.search || req.body?.search || "").trim();
@@ -2567,14 +2835,16 @@ exports.getSchemaTables = async function (req, res) {
     });
     return res.status(200).json({ success: true, count: rows.length, data: rows });
   } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+    return sendAIServiceError(res, "getSchemaTables", err);
   }
 };
 
 exports.getSchemaColumns = async function (req, res) {
   try {
-    const compCode = String(process.env.DEFAULT_COMPCODE || req.headers?.compcode || "").trim();
-    const sequelize = await dbname(req, compCode);
+    const { sequelize } = await requireAIContext(req, {
+      requirePrivileged: true,
+      actionLabel: "viewing schema columns",
+    });
     const globalSequelize = await getGlobalAISequelize(req, sequelize);
     const targetSeq = globalSequelize || sequelize;
     const tableName = String(req.params?.tableName || req.query?.table || req.body?.table || "").trim();
@@ -2600,14 +2870,16 @@ exports.getSchemaColumns = async function (req, res) {
     const rows = await targetSeq.query(query, { replacements: { tableName }, type: QueryTypes.SELECT });
     return res.status(200).json({ success: true, count: rows.length, data: rows });
   } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+    return sendAIServiceError(res, "getSchemaColumns", err);
   }
 };
 
 exports.getSchemaRelationships = async function (req, res) {
   try {
-    const compCode = String(process.env.DEFAULT_COMPCODE || req.headers?.compcode || "").trim();
-    const sequelize = await dbname(req, compCode);
+    const { sequelize } = await requireAIContext(req, {
+      requirePrivileged: true,
+      actionLabel: "viewing schema relationships",
+    });
     const globalSequelize = await getGlobalAISequelize(req, sequelize);
     const targetSeq = globalSequelize || sequelize;
 
@@ -2627,14 +2899,16 @@ exports.getSchemaRelationships = async function (req, res) {
     const rows = await targetSeq.query(query, { type: QueryTypes.SELECT });
     return res.status(200).json({ success: true, count: rows.length, data: rows });
   } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+    return sendAIServiceError(res, "getSchemaRelationships", err);
   }
 };
 
 exports.saveSchemaRelationship = async function (req, res) {
   try {
-    const compCode = String(process.env.DEFAULT_COMPCODE || req.headers?.compcode || "").trim();
-    const sequelize = await dbname(req, compCode);
+    const { sequelize } = await requireAIContext(req, {
+      requirePrivileged: true,
+      actionLabel: "saving schema relationships",
+    });
     const globalSequelize = await getGlobalAISequelize(req, sequelize);
     const targetSeq = globalSequelize || sequelize;
     const { fromTable, fromColumn, toTable, toColumn, relationshipType, businessMeaning, confidence, priority } = req.body || {};
@@ -2662,7 +2936,7 @@ exports.saveSchemaRelationship = async function (req, res) {
 
     return res.status(200).json({ success: true, message: "Relationship saved successfully" });
   } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+    return sendAIServiceError(res, "saveSchemaRelationship", err);
   }
 };
 
@@ -2671,8 +2945,10 @@ exports.saveSchemaRelationship = async function (req, res) {
  */
 exports.getBusinessRules = async function (req, res) {
   try {
-    const compCode = String(process.env.DEFAULT_COMPCODE || req.headers?.compcode || "").trim();
-    const sequelize = await dbname(req, compCode);
+    const { sequelize } = await requireAIContext(req, {
+      requirePrivileged: true,
+      actionLabel: "viewing business rules",
+    });
     const globalSequelize = await getGlobalAISequelize(req, sequelize);
     const targetSeq = globalSequelize || sequelize;
     const query = `
@@ -2690,14 +2966,16 @@ exports.getBusinessRules = async function (req, res) {
     const rows = await targetSeq.query(query, { type: QueryTypes.SELECT });
     return res.status(200).json({ success: true, count: rows.length, data: rows });
   } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+    return sendAIServiceError(res, "getBusinessRules", err);
   }
 };
 
 exports.saveBusinessRule = async function (req, res) {
   try {
-    const compCode = String(process.env.DEFAULT_COMPCODE || req.headers?.compcode || "").trim();
-    const sequelize = await dbname(req, compCode);
+    const { sequelize } = await requireAIContext(req, {
+      requirePrivileged: true,
+      actionLabel: "saving business rules",
+    });
     const globalSequelize = await getGlobalAISequelize(req, sequelize);
     const targetSeq = globalSequelize || sequelize;
     const { ruleCode, ruleName, targetTable, sqlExpression, description, moduleName } = req.body || {};
@@ -2719,14 +2997,16 @@ exports.saveBusinessRule = async function (req, res) {
 
     return res.status(200).json({ success: true, message: "Business rule saved successfully" });
   } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+    return sendAIServiceError(res, "saveBusinessRule", err);
   }
 };
 
 exports.getMetrics = async function (req, res) {
   try {
-    const compCode = String(process.env.DEFAULT_COMPCODE || req.headers?.compcode || "").trim();
-    const sequelize = await dbname(req, compCode);
+    const { sequelize } = await requireAIContext(req, {
+      requirePrivileged: true,
+      actionLabel: "viewing metrics definitions",
+    });
     const globalSequelize = await getGlobalAISequelize(req, sequelize);
     const targetSeq = globalSequelize || sequelize;
     const query = `
@@ -2744,14 +3024,16 @@ exports.getMetrics = async function (req, res) {
     const rows = await targetSeq.query(query, { type: QueryTypes.SELECT });
     return res.status(200).json({ success: true, count: rows.length, data: rows });
   } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+    return sendAIServiceError(res, "getMetrics", err);
   }
 };
 
 exports.saveMetric = async function (req, res) {
   try {
-    const compCode = String(process.env.DEFAULT_COMPCODE || req.headers?.compcode || "").trim();
-    const sequelize = await dbname(req, compCode);
+    const { sequelize } = await requireAIContext(req, {
+      requirePrivileged: true,
+      actionLabel: "saving metric definitions",
+    });
     const globalSequelize = await getGlobalAISequelize(req, sequelize);
     const targetSeq = globalSequelize || sequelize;
     const { metricCode, metricName, sourceTable, sqlFormula, supportedDimensions, description, moduleName } = req.body || {};
@@ -2773,14 +3055,16 @@ exports.saveMetric = async function (req, res) {
 
     return res.status(200).json({ success: true, message: "Metric definition saved successfully" });
   } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+    return sendAIServiceError(res, "saveMetric", err);
   }
 };
 
 exports.getSynonyms = async function (req, res) {
   try {
-    const compCode = String(process.env.DEFAULT_COMPCODE || req.headers?.compcode || "").trim();
-    const sequelize = await dbname(req, compCode);
+    const { sequelize } = await requireAIContext(req, {
+      requirePrivileged: true,
+      actionLabel: "viewing business synonyms",
+    });
     const globalSequelize = await getGlobalAISequelize(req, sequelize);
     const targetSeq = globalSequelize || sequelize;
     const query = `
@@ -2798,14 +3082,16 @@ exports.getSynonyms = async function (req, res) {
     const rows = await targetSeq.query(query, { type: QueryTypes.SELECT });
     return res.status(200).json({ success: true, count: rows.length, data: rows });
   } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+    return sendAIServiceError(res, "getSynonyms", err);
   }
 };
 
 exports.saveSynonym = async function (req, res) {
   try {
-    const compCode = String(process.env.DEFAULT_COMPCODE || req.headers?.compcode || "").trim();
-    const sequelize = await dbname(req, compCode);
+    const { sequelize } = await requireAIContext(req, {
+      requirePrivileged: true,
+      actionLabel: "saving business synonyms",
+    });
     const globalSequelize = await getGlobalAISequelize(req, sequelize);
     const targetSeq = globalSequelize || sequelize;
     const { synonymWord, standardTerm, category } = req.body || {};
@@ -2827,7 +3113,7 @@ exports.saveSynonym = async function (req, res) {
 
     return res.status(200).json({ success: true, message: "Synonym saved successfully" });
   } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+    return sendAIServiceError(res, "saveSynonym", err);
   }
 };
 
@@ -2859,17 +3145,21 @@ exports.getAuditLogs = async function (req, res) {
     }
     return res.status(500).json({ success: false, message: "AI Engine not initialized" });
   } catch (err) {
-    const errorMsg = extractAIErrMsg(err);
-    console.error("[aiservices.getAuditLogs] Error:", errorMsg, err);
-    if (!res.headersSent) {
-      return res.status(500).json({ success: false, message: errorMsg });
-    }
+    return sendAIServiceError(res, "getAuditLogs", err);
   }
 };
 
 exports.deleteConversation = async function (req, res) {
   try {
-    const compCode = String(process.env.DEFAULT_COMPCODE || req.headers?.compcode || "AUTOVYN").trim();
+    const isBypass = process.env.AI_QUERY_BYPASS_AUTH !== "false";
+    const user = req?.aiUserContext || buildUserContext(req, { bypassAuth: isBypass });
+    if (!user.authenticated) {
+      return res.status(401).json({ success: false, message: "Authentication required" });
+    }
+    if (user.tenantMismatch) {
+      return res.status(403).json({ success: false, message: "Tenant mismatch forbidden" });
+    }
+    const compCode = user.compcode;
     const sequelize = await dbname(req, compCode);
     const conversationId = String(req.params?.conversationId || "").trim();
 
@@ -2877,16 +3167,43 @@ exports.deleteConversation = async function (req, res) {
       return res.status(400).json({ success: false, message: "conversationId is required" });
     }
 
+    if (AI_V6?.enrichUserContextFromDB) {
+      try {
+        await AI_V6.enrichUserContextFromDB(user, sequelize);
+      } catch (_) {}
+    }
+
+    const ownerCheck = await sequelize.query(`
+      IF OBJECT_ID('dbo.AI_Conversation_Tbl', 'U') IS NOT NULL
+        SELECT TOP 1 [Conversation_Id]
+        FROM [dbo].[AI_Conversation_Tbl] WITH (NOLOCK)
+        WHERE [Conversation_Id] = :conversationId
+          AND [Comp_Code] = :compCode
+          AND (:isAdmin = 1 OR [User_Code] = :userCode);
+    `, {
+      replacements: {
+        conversationId,
+        compCode,
+        isAdmin: user.isAdmin ? 1 : 0,
+        userCode: user.numericUserId || 0
+      },
+      type: QueryTypes.SELECT
+    }).catch(() => []);
+
+    if (!Array.isArray(ownerCheck) || ownerCheck.length === 0) {
+      return res.status(404).json({ success: false, message: "Conversation not found or access denied" });
+    }
+
     await sequelize.query(`
       IF OBJECT_ID('dbo.AI_Message_Tbl', 'U') IS NOT NULL
         DELETE FROM [dbo].[AI_Message_Tbl] WHERE [Conversation_Id] = :conversationId;
       IF OBJECT_ID('dbo.AI_Conversation_Tbl', 'U') IS NOT NULL
-        DELETE FROM [dbo].[AI_Conversation_Tbl] WHERE [Conversation_Id] = :conversationId;
+        DELETE FROM [dbo].[AI_Conversation_Tbl] WHERE [Conversation_Id] = :conversationId AND [Comp_Code] = :compCode;
       IF OBJECT_ID('dbo.AI_Conversation_Message_Tbl', 'U') IS NOT NULL
         DELETE FROM [dbo].[AI_Conversation_Message_Tbl] WHERE [Conversation_Id] = :conversationId;
       IF OBJECT_ID('dbo.AI_Conversation_Session_Tbl', 'U') IS NOT NULL
-        DELETE FROM [dbo].[AI_Conversation_Session_Tbl] WHERE [Conversation_Id] = :conversationId;
-    `, { replacements: { conversationId }, type: QueryTypes.RAW });
+        DELETE FROM [dbo].[AI_Conversation_Session_Tbl] WHERE [Conversation_Id] = :conversationId AND [Comp_Code] = :compCode;
+    `, { replacements: { conversationId, compCode }, type: QueryTypes.RAW });
 
     if (AI_V6?.MemoryEngineInstance?.clearContext) {
       AI_V6.MemoryEngineInstance.clearContext(conversationId);
@@ -2894,7 +3211,7 @@ exports.deleteConversation = async function (req, res) {
 
     return res.status(200).json({ success: true, message: "Conversation deleted successfully" });
   } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+    return sendAIServiceError(res, "deleteConversation", err);
   }
 };
 
@@ -2908,9 +3225,7 @@ exports.submitFeedback = async (req, res) => {
     }
     return res.status(200).json({ success: true, message: "Feedback recorded" });
   } catch (err) {
-    const errorMsg = extractAIErrMsg(err);
-    console.error("[aiservices.submitFeedback] Error:", errorMsg, err);
-    return res.status(500).json({ success: false, message: errorMsg });
+    return sendAIServiceError(res, "submitFeedback", err);
   }
 };
 
@@ -2922,9 +3237,7 @@ exports.getAILearnedRules = async (req, res) => {
     }
     return res.status(200).json({ success: true, data: [] });
   } catch (err) {
-    const errorMsg = extractAIErrMsg(err);
-    console.error("[aiservices.getAILearnedRules] Error:", errorMsg, err);
-    return res.status(500).json({ success: false, message: errorMsg });
+    return sendAIServiceError(res, "getAILearnedRules", err);
   }
 };
 
@@ -2936,9 +3249,7 @@ exports.saveAILearnedRule = async (req, res) => {
     }
     return res.status(200).json({ success: true, message: "Rule saved" });
   } catch (err) {
-    const errorMsg = extractAIErrMsg(err);
-    console.error("[aiservices.saveAILearnedRule] Error:", errorMsg, err);
-    return res.status(500).json({ success: false, message: errorMsg });
+    return sendAIServiceError(res, "saveAILearnedRule", err);
   }
 };
 
@@ -2950,9 +3261,7 @@ exports.deleteAILearnedRule = async (req, res) => {
     }
     return res.status(200).json({ success: true, message: "Rule deleted" });
   } catch (err) {
-    const errorMsg = extractAIErrMsg(err);
-    console.error("[aiservices.deleteAILearnedRule] Error:", errorMsg, err);
-    return res.status(500).json({ success: false, message: errorMsg });
+    return sendAIServiceError(res, "deleteAILearnedRule", err);
   }
 };
 
@@ -2962,11 +3271,9 @@ exports.testSQLQuery = async (req, res) => {
       const result = await AI_V6.testSQLQuery(req);
       return res.status(200).json(result);
     }
-    return res.status(400).json({ success: false, message: "Engine not initialized" });
+    return res.status(503).json({ success: false, message: "Engine not initialized" });
   } catch (err) {
-    const errorMsg = extractAIErrMsg(err);
-    console.error("[aiservices.testSQLQuery] Error:", errorMsg, err);
-    return res.status(500).json({ success: false, message: errorMsg });
+    return sendAIServiceError(res, "testSQLQuery", err);
   }
 };
 
@@ -2976,11 +3283,9 @@ exports.trainQueryPattern = async (req, res) => {
       const result = await AI_V6.trainQueryPattern(req);
       return res.status(200).json(result);
     }
-    return res.status(400).json({ success: false, message: "Engine not initialized" });
+    return res.status(503).json({ success: false, message: "Engine not initialized" });
   } catch (err) {
-    const errorMsg = extractAIErrMsg(err);
-    console.error("[aiservices.trainQueryPattern] Error:", errorMsg, err);
-    return res.status(500).json({ success: false, message: errorMsg });
+    return sendAIServiceError(res, "trainQueryPattern", err);
   }
 };
 
@@ -2992,9 +3297,7 @@ exports.getQueryPatterns = async (req, res) => {
     }
     return res.status(200).json({ success: true, count: 0, data: [] });
   } catch (err) {
-    const errorMsg = extractAIErrMsg(err);
-    console.error("[aiservices.getQueryPatterns] Error:", errorMsg, err);
-    return res.status(500).json({ success: false, message: errorMsg });
+    return sendAIServiceError(res, "getQueryPatterns", err);
   }
 };
 
@@ -3006,9 +3309,7 @@ exports.deleteQueryPattern = async (req, res) => {
     }
     return res.status(200).json({ success: true, message: "Query pattern deleted" });
   } catch (err) {
-    const errorMsg = extractAIErrMsg(err);
-    console.error("[aiservices.deleteQueryPattern] Error:", errorMsg, err);
-    return res.status(500).json({ success: false, message: errorMsg });
+    return sendAIServiceError(res, "deleteQueryPattern", err);
   }
 };
 

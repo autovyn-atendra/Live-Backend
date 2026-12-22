@@ -12,10 +12,15 @@ const os = require("os");
 const rpaService = require("./rpa.service");
 const rpaModel = require("./rpa.model");
 const excelService = require("./excel.service");
+const rpaDebug = require("./rpa.debug");
+const { logDesktopDriver } = require("./desktopDriver");
+const { checkRpaPaths } = require("./rpaPaths");
 
 const POLL_INTERVAL_MS = (parseInt(process.env.RPA_POLL_INTERVAL_SECONDS, 10) || 300) * 1000;
 const COMP_CODE = process.env.RPA_COMP_CODE || rpaModel.DEFAULT_COMP_CODE;
 const WORKER_ID = `${os.hostname()}-${process.pid}-${Date.now().toString(36)}`;
+// RPA_DEBUG=1 + RPA_DEBUG_SINGLE_JOB=1: claim at most one job, run one cycle, then exit (diagnostic runs only)
+const DEBUG_SINGLE_JOB = rpaDebug.isEnabled() && process.env.RPA_DEBUG_SINGLE_JOB === "1";
 
 let isRunning = false;
 let isShuttingDown = false;
@@ -74,7 +79,7 @@ async function runWorkerCycle() {
 
         // Step 5: Atomically claim and process jobs one-by-one (Multi-worker safe)
         let processedInCycle = 0;
-        const maxJobsPerCycle = 50;
+        const maxJobsPerCycle = DEBUG_SINGLE_JOB ? 1 : 50;
 
         while (processedInCycle < maxJobsPerCycle && !isShuttingDown) {
             const job = await rpaModel.claimNextJob(WORKER_ID, 600, COMP_CODE);
@@ -86,11 +91,21 @@ async function runWorkerCycle() {
             processedInCycle++;
             console.log(`[RPA-WORKER] Claimed Job #${job.Job_Id} (File: ${job.Attachment_Name}, Attempt: ${job.Attempt_Count}/${job.Max_Attempts})...`);
 
+            if (rpaDebug.isEnabled()) {
+                rpaDebug.startRun(job.Job_Id);
+                rpaDebug.log("WORKER", `Job claimed by ${WORKER_ID}: Job_Id=${job.Job_Id}, Job_Type=${job.Job_Type || "EXCEL_IMPORT"}, Server_Id=${job.Server_Id ?? "-"}, Attachment=${job.Attachment_Name}, Status=${job.Status}, Attempt=${job.Attempt_Count}/${job.Max_Attempts}, Heartbeat_At=${job.Heartbeat_At}, Comp=${COMP_CODE}`);
+                rpaDebug.logNodeEnvironment({ WORKER_ID, POLL_INTERVAL_MS, COMP_CODE });
+                await rpaDebug.logDesktopLock(rpaModel, COMP_CODE, "AUTOVYN_DESKTOP_RPA", "Before job start");
+            }
+
             // Start periodic heartbeat (every 25 seconds) while this job is being processed
             const heartbeatInterval = setInterval(async () => {
                 try {
                     await rpaModel.updateJobHeartbeat(job.Job_Id, WORKER_ID, COMP_CODE);
-                } catch (_) {}
+                    rpaDebug.log("WORKER", `Heartbeat written for Job #${job.Job_Id} (worker ${WORKER_ID})`);
+                } catch (hbErr) {
+                    rpaDebug.log("WORKER", `Heartbeat FAILED for Job #${job.Job_Id}: ${hbErr.message}`, "error");
+                }
             }, 25000);
 
             try {
@@ -104,8 +119,19 @@ async function runWorkerCycle() {
                 }
             } catch (jobErr) {
                 console.error(`[RPA-WORKER] ❌ Unexpected error executing Job #${job.Job_Id}:`, jobErr.message);
+                rpaDebug.log("WORKER", `Unexpected error executing Job #${job.Job_Id}: ${jobErr.stack || jobErr.message}`, "error");
             } finally {
                 clearInterval(heartbeatInterval);
+                if (rpaDebug.isEnabled()) {
+                    try {
+                        const saved = await rpaModel.getJobById(job.Job_Id, COMP_CODE);
+                        rpaDebug.log("WORKER", `Final DB row Job #${job.Job_Id}: Status=${saved?.Status}, Worker_Id=${saved?.Worker_Id}, Attempt=${saved?.Attempt_Count}, Duration_Ms=${saved?.Duration_Ms}, Completed_At=${saved?.Completed_At}, Error_Details=${saved?.Error_Details || "-"}`);
+                    } catch (readErr) {
+                        rpaDebug.log("WORKER", `Could not read back Job #${job.Job_Id}: ${readErr.message}`, "error");
+                    }
+                    await rpaDebug.logDesktopLock(rpaModel, COMP_CODE, "AUTOVYN_DESKTOP_RPA", "After job end");
+                    rpaDebug.endRun();
+                }
             }
         }
 
@@ -142,6 +168,16 @@ function startWorker() {
     console.log(`[RPA-WORKER ${getTimestamp()}] 🚀 Autovyn ERP Local-Folder RPA Worker initialized.`);
     console.log(`[RPA-WORKER] Configured polling interval: ${POLL_INTERVAL_MS / 1000} seconds.`);
     console.log(`[RPA-WORKER] Company Code: ${COMP_CODE}`);
+    // "Desktop driver: <x> (flag=<value>, platform=<os>)" + error for a wrong/invalid RPA_DESKTOP_DRIVER (treated as off)
+    logDesktopDriver("[RPA-WORKER]");
+    // Warns once per RPA_*_DIR that is in the other OS's format (falls back to <backend_live>/RPA/<name>)
+    checkRpaPaths();
+
+    if (DEBUG_SINGLE_JOB) {
+        console.log(`[RPA-WORKER] RPA_DEBUG single-job mode: one cycle, max 1 job, then exit.`);
+        runWorkerCycle().finally(() => setTimeout(() => process.exit(0), 1500));
+        return;
+    }
 
     // Run first cycle immediately
     runWorkerCycle();

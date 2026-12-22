@@ -7,7 +7,7 @@ const attendanceService = require("./attendance.service");
  * Extract active company code from request headers, query, or body
  */
 function resolveCompCode(req) {
-    return req.headers.compcode || req.query.compcode || req.body?.compcode || process.env.RPA_COMP_CODE ;
+    return req.headers.compcode || req.query.compcode || req.body?.compcode || process.env.RPA_COMP_CODE;
 }
 
 /**
@@ -262,7 +262,7 @@ async function downloadAttendanceFile(req, res) {
         }
 
         const safeFileName = path.basename(fileName);
-        const downloadDir = process.env.RPA_ATTENDANCE_DOWNLOAD_DIR || path.join("D:\\ERP\\RPA\\downloads", "attendance");
+        const downloadDir = require("./rpaPaths").resolveRpaDir("RPA_ATTENDANCE_DOWNLOAD_DIR", "downloads/attendance", path.join("D:\\ERP\\RPA\\downloads", "attendance"));
         const filePath = path.join(downloadDir, safeFileName);
 
         if (!fs.existsSync(filePath)) {
@@ -1108,11 +1108,528 @@ async function streamVynfinanceAutomation(req, res) {
 }
 
 /**
+ * GET /api/rpa/dms/live-stream
+ * Live SSE stream for DMS Automation (runs requested server OR ALL active DMS servers sequentially)
+ */
+function formatRpaShortDate(val) {
+    if (!val) return "";
+    const s = String(val).trim();
+    if (/^\d{2}\/\d{2}\/\d{2}$/.test(s)) return s;
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (iso) return `${iso[3]}/${iso[2]}/${iso[1].slice(-2)}`;
+    const dmy4 = s.match(/^(\d{2})[\/-](\d{2})[\/-](\d{4})$/);
+    if (dmy4) return `${dmy4[1]}/${dmy4[2]}/${dmy4[3].slice(-2)}`;
+    return s;
+}
+
+function defaultServerDates(dateRangeMode) {
+    const now = new Date();
+    const dd = String(now.getDate()).padStart(2, "0");
+    const mm = String(now.getMonth() + 1).padStart(2, "0");
+    const yy = String(now.getFullYear()).slice(-2);
+    if (String(dateRangeMode || "").toLowerCase() === "today") {
+        return { dateFrom: `${dd}/${mm}/${yy}`, dateUpto: `${dd}/${mm}/${yy}` };
+    }
+    return { dateFrom: `01/${mm}/${yy}`, dateUpto: `${dd}/${mm}/${yy}` };
+}
+
+/**
+ * Shared SSE streamer for sequential VynFinance automation batches ("dms", "email", or "merge").
+ */
+async function streamVynfinanceBatch(req, res, mode = "dms") {
+    const isEmail = mode === "email";
+    const isMerge = mode === "merge";
+    const isDesktopReport = isEmail || isMerge;
+    const tag = isMerge ? "MERGE-EXCEL-STREAM" : isEmail ? "EMAIL-STREAM" : "DMS-STREAM";
+    const modeTitle = isMerge ? "Suwalka Merge Excel" : isEmail ? "Email Dispatch" : "DMS Sync";
+    const step1Label = isMerge ? "RDP & Accounts Login" : isEmail ? "RDP & ERP Launch" : "RDP & Session Init";
+
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+    if (res.socket) {
+        res.socket.setNoDelay(true);
+        res.socket.setTimeout(0);
+    }
+
+    let clientClosed = false;
+    req.on("close", () => {
+        clientClosed = true;
+    });
+
+    const writeSse = (payload) => {
+        if (clientClosed || res.writableEnded) return;
+        try {
+            res.write(`data: ${JSON.stringify(payload)}\n\n`);
+        } catch (_) {}
+    };
+
+    const keepaliveTimer = setInterval(() => {
+        if (clientClosed || res.writableEnded) return;
+        try {
+            res.write(": keepalive\n\n");
+        } catch (_) {}
+    }, 15000);
+    if (keepaliveTimer.unref) keepaliveTimer.unref();
+
+    // Send immediate handshake comment so proxies/browsers open stream at once
+    try {
+        res.write(": connected\n\n");
+    } catch (_) {}
+
+    let step = 1;
+    let lastTitle = step1Label;
+    const sendStep = (s, title, detail, reset = false) => {
+        writeSse({
+            type: "step",
+            step: s,
+            title,
+            detail,
+            reset,
+            timestamp: new Date().toISOString(),
+        });
+    };
+    const sendLog = (message, s = step, title = lastTitle) => {
+        writeSse({
+            type: "log",
+            message,
+            step: s,
+            title,
+            timestamp: new Date().toISOString(),
+        });
+    };
+
+    try {
+        const fs = require("fs");
+        const os = require("os");
+        const path = require("path");
+        const resultDir = process.env.RPA_LINUX_RESULT_DIR || path.join(os.homedir(), "RPA", "rpa_last");
+        try {
+            for (const f of ["latest.png", "latest.jpg"]) {
+                const stale = path.join(resultDir, f);
+                if (fs.existsSync(stale)) fs.unlinkSync(stale);
+            }
+        } catch (_) {}
+
+        const compCode = resolveCompCode(req);
+        const rawShortcut = String(req.query?.shortcut || req.query?.server || "").trim();
+        const rawProcessOverride = req.query?.process || req.query?.processes || null;
+        const customEmailProcesses = rawProcessOverride ? rpaModel.normalizeEmailProcesses(rawProcessOverride, null) : null;
+        const customDateFrom = formatRpaShortDate(req.query?.dateFrom);
+        const customDateUpto = formatRpaShortDate(req.query?.dateUpto);
+        const isAllActiveRequest = isMerge
+            ? !rawShortcut || /^(all|merge|suwalka|all_active_merge_servers)$/i.test(rawShortcut)
+            : isEmail
+            ? !rawShortcut || /^(all|email|all_active_email_servers)$/i.test(rawShortcut)
+            : !rawShortcut || /^(all|dms|all_active_dms_servers)$/i.test(rawShortcut);
+
+        const allServers = await rpaModel.getVynfinanceServers(compCode);
+        let serversToRun = [];
+
+        if (!isAllActiveRequest) {
+            const matched = await rpaModel.getVynfinanceServerByShortcutOrId(rawShortcut, compCode);
+            if (matched) {
+                serversToRun = [matched];
+            } else {
+                const clean = rawShortcut.toLowerCase().replace(/\.rdp$/i, "");
+                const found = (allServers || []).find((s) => {
+                    const sc = String(s.shortcut_name || "").toLowerCase();
+                    const nm = String(s.server_name || "").toLowerCase();
+                    return sc.replace(/\.rdp$/i, "") === clean || sc.includes(clean) || nm.includes(clean);
+                });
+                if (found) serversToRun = [found];
+            }
+            if (serversToRun.length === 0) {
+                serversToRun = [{
+                    id: null,
+                    shortcut_name: rawShortcut,
+                    server_name: rawShortcut,
+                    rdp_username: isDesktopReport ? "Administrator" : "administrator",
+                    rdp_password: "",
+                    app_username: isDesktopReport ? "admin" : "",
+                    app_password: "",
+                    server_ip: null,
+                }];
+            }
+        } else if (isMerge) {
+            serversToRun = (allServers || []).filter(
+                (s) => Boolean(s.is_active) && Boolean(s.is_merge_active)
+            );
+            if (serversToRun.length === 0 && !(allServers || []).some((s) => Boolean(s.is_merge_active))) {
+                serversToRun = (allServers || []).filter(
+                    (s) => Boolean(s.is_active) && /suwalka|outstanding|startup1/i.test(`${s.shortcut_name || ""} ${s.server_name || ""}`)
+                );
+            }
+            if (serversToRun.length === 0 && !(allServers || []).some((s) => Boolean(s.is_merge_active))) {
+                serversToRun = (allServers || []).filter(
+                    (s) => /suwalka|outstanding/i.test(`${s.shortcut_name || ""} ${s.server_name || ""}`)
+                );
+            }
+            serversToRun.sort((a, b) => (a.execution_order || 999) - (b.execution_order || 999) || (a.id || 0) - (b.id || 0));
+        } else if (isEmail) {
+            serversToRun = (allServers || []).filter(
+                (s) => Boolean(s.is_active) && Boolean(s.is_email_active)
+            );
+            if (serversToRun.length === 0) {
+                serversToRun = (allServers || []).filter(
+                    (s) =>
+                        Boolean(s.is_active) &&
+                        (!s.submit_action || !/dms/i.test(s.submit_action)) &&
+                        !/unicorn/i.test(s.shortcut_name || "") &&
+                        !/unicorn|dms/i.test(s.server_name || "")
+                );
+            }
+            serversToRun.sort((a, b) => (a.execution_order || 999) - (b.execution_order || 999) || (a.id || 0) - (b.id || 0));
+        } else {
+            // Run ALL active servers with DMS enabled, sorted by execution_order
+            serversToRun = (allServers || []).filter(
+                (s) => Boolean(s.is_active) && Boolean(s.is_dms_active)
+            );
+            if (serversToRun.length === 0) {
+                serversToRun = (allServers || []).filter(
+                    (s) => Boolean(s.is_active) && /unicorn|dms/i.test(`${s.shortcut_name || ""} ${s.server_name || ""}`)
+                );
+            }
+            serversToRun.sort((a, b) => (a.execution_order || 999) - (b.execution_order || 999) || (a.id || 0) - (b.id || 0));
+        }
+
+        if (serversToRun.length === 0) {
+            clearInterval(keepaliveTimer);
+            const noMsg = isMerge
+                ? "No Suwalka / Excel Merge server found in Database Vault."
+                : isEmail
+                ? "No active servers found with Email Dispatch enabled (ensure Server is ACTIVE and Email is ON)."
+                : "No active servers found with DMS Sync enabled (ensure Server is ACTIVE and DMS Sync is ON).";
+            sendLog(`⚠️ [${tag}] ${noMsg}`, 1, `No Active ${modeTitle} Servers`);
+            writeSse({
+                type: "error",
+                completed: true,
+                success: false,
+                message: noMsg,
+                timestamp: new Date().toISOString(),
+            });
+            if (!res.writableEnded) res.end();
+            return;
+        }
+
+        sendLog(
+            `🚀 [${tag}] Queued ${serversToRun.length} active ${modeTitle} server(s): ${serversToRun.map((s) => s.shortcut_name || s.server_name).join(", ")}`,
+            1,
+            step1Label
+        );
+
+        const perServerResults = [];
+        let allOk = true;
+
+        for (let idx = 0; idx < serversToRun.length; idx++) {
+            if (clientClosed) break;
+
+            const dbServer = serversToRun[idx];
+            const shortcutName = dbServer?.shortcut_name || (isMerge ? "Suwalka Motors Start-up" : isEmail ? "Rana motors Startup" : "unicorn");
+            const serverName = dbServer?.server_name || shortcutName;
+            const rdpUsername = dbServer?.rdp_username || (isDesktopReport ? "Administrator" : "administrator");
+            const rdpPassword = dbServer?.rdp_password || "";
+            const fallbackDates = defaultServerDates(dbServer?.date_range_mode);
+            const serverDateFrom = customDateFrom || fallbackDates.dateFrom;
+            const serverDateUpto = customDateUpto || fallbackDates.dateUpto;
+            const resolvedSubmit = isMerge
+                ? "ok"
+                : isEmail
+                ? (/^ok$/i.test(dbServer?.submit_action || "") ? "ok" : "email")
+                : "dms";
+
+            step = 1;
+            lastTitle = step1Label;
+
+            writeSse({
+                type: "server",
+                mode,
+                serverIndex: idx + 1,
+                totalServers: serversToRun.length,
+                serverId: dbServer?.id || null,
+                serverName,
+                shortcut: shortcutName,
+                serverIp: dbServer?.server_ip || "",
+                servers: serversToRun.map((s) => ({
+                    id: s.id,
+                    server_name: s.server_name,
+                    shortcut_name: s.shortcut_name,
+                    server_ip: s.server_ip || "",
+                })),
+                timestamp: new Date().toISOString(),
+            });
+
+            sendStep(1, step1Label, `[${idx + 1}/${serversToRun.length}] Connecting to '${shortcutName}' (${dbServer?.server_ip || serverName})...`, true);
+            sendLog(`══════════════════════════════════════════════════════════════`, 1, step1Label);
+            sendLog(
+                `▶ [SERVER ${idx + 1}/${serversToRun.length}] Connecting & Starting ${modeTitle} for '${serverName}' (${shortcutName}${dbServer?.server_ip ? ` • IP: ${dbServer.server_ip}` : ""}${isDesktopReport ? ` • Dates: ${serverDateFrom}..${serverDateUpto}` : ""})`,
+                1,
+                step1Label
+            );
+
+            const result = await vynfinanceService.runVynfinanceAutomation({
+                username: dbServer?.app_username || "",
+                password: dbServer?.app_password || "",
+                rdpUsername,
+                rdpPassword,
+                serverIp: dbServer?.server_ip || null,
+                serverId: dbServer?.id || null,
+                dateFrom: isDesktopReport ? serverDateFrom : "",
+                dateUpto: isDesktopReport ? serverDateUpto : "",
+                action: isDesktopReport ? "full" : "dms",
+                submitButton: resolvedSubmit,
+                shortcut: shortcutName,
+                emailProcesses: customEmailProcesses || (Array.isArray(dbServer?.email_processes) ? dbServer.email_processes : undefined),
+                force: true,
+                compCode,
+                onFrame: (imageDataUrl, meta) => {
+                    // Drop frame only if socket buffer is backed up (>512KB) so live video never lags behind reality
+                    if (res.socket && res.socket.writableLength > 524288) return;
+                    writeSse({
+                        type: "frame",
+                        image: imageDataUrl,
+                        cursor: meta?.cursor || null,
+                        shortcut: shortcutName,
+                        serverIndex: idx + 1,
+                        timestamp: Date.now(),
+                    });
+                },
+                onCursor: (cursor) => {
+                    writeSse({
+                        type: "cursor",
+                        cursor,
+                        shortcut: shortcutName,
+                        serverIndex: idx + 1,
+                        timestamp: Date.now(),
+                    });
+                },
+                onLog: (msg) => {
+                    let detectedStep = step;
+                    let stepTitle = lastTitle;
+
+                    if (isMerge || /suwalka/i.test(shortcutName)) {
+                        if (/\[STEP 1\]|\[STEP 2\]|\[STEP 3\]|\[SUWALKA-STAGE 1\]|connectAndWaitGateway|accounts_module_f1|step3Login|\[STEP 4\]|Set Multi Branch/i.test(msg)) {
+                            detectedStep = 1;
+                            stepTitle = "RDP & Accounts Login";
+                        } else if (/\[SUWALKA-STAGE 2\]|Step 1\/5:|Suwalka_Veh_Outstanding|step5OutstandingDr/i.test(msg)) {
+                            detectedStep = 2;
+                            stepTitle = "Sheet 1/5: Outstanding";
+                        } else if (/\[SUWALKA-STAGE 3\]|Step [2345]\/5:|\[INCREMENTAL-MERGE\]|Delivery_Register|ICM_Register|Insurance_Ledger|User_Log_Report/i.test(msg)) {
+                            detectedStep = 3;
+                            stepTitle = "Sheets 2-5 Export & Merge";
+                        } else if (/\[SUWALKA-STAGE 4\]|ALL 5 REPORTS VERIFIED|sendMergedReportEmail|\[EMAIL SENT\]/i.test(msg)) {
+                            detectedStep = 4;
+                            stepTitle = "5/5 Verify & SMTP Email";
+                        }
+                    } else if (isEmail) {
+                        if (/\[STEP 1\]|rana_connect_and_launch|Starting Full Desktop|connectAndWaitGateway|Gateway of Software|AUTOVYN_/i.test(msg)) {
+                            detectedStep = 1;
+                            stepTitle = "RDP & ERP Launch";
+                        } else if (/\[STEP 2\]|rana_accounts_login|step2AccountsModule|step3Login|Accounts Module|Entering ERP credentials/i.test(msg)) {
+                            detectedStep = 2;
+                            stepTitle = "Accounts Login";
+                        } else if (/\[STEP 3\]|rana_startup_delvdate_email|Mail 1\/2|Startup PrintView|Delv\.Date|step4NavigateIcm/i.test(msg)) {
+                            detectedStep = 3;
+                            stepTitle = "Startup Mail (Delv.Date)";
+                        } else if (/\[STEP 4\]|\[STEP 5\]|\[STEP 6\]|rana_cost_sheet_icm_bnd_email|Mail 2\/2|ICM Register|BND|step5PrintView|step6Dispatch/i.test(msg)) {
+                            detectedStep = 4;
+                            stepTitle = "ICM Register (BND) Mail";
+                        }
+                    } else {
+                        if (/unicorn_connect_and_clean|\[STEP 1\]|Starting Full Desktop|Remote Desktop connected|xfreerdp/i.test(msg)) {
+                            detectedStep = 1;
+                            stepTitle = "RDP & Session Init";
+                        } else if (/unicorn_launch_dms|unicorn_wait_server|\[STEP 2\]|\[STEP 3\]|launching 'DMS'|DMS server|Spring Boot/i.test(msg)) {
+                            detectedStep = 2;
+                            stepTitle = "CMD & App Startup";
+                        } else if (/unicorn_chrome_scheduler|\[STEP 4\]|Opening Google Chrome|getMasterData|Start Fin\. Data Scheduler/i.test(msg)) {
+                            detectedStep = 3;
+                            stepTitle = "Chrome Master Sync";
+                        } else if (/dms_launch_dmsync|\[STEP 6\]|\[STEP 5\]|DMSYNC/i.test(msg)) {
+                            detectedStep = 4;
+                            stepTitle = "DMSync DB Process";
+                        }
+                    }
+
+                    const nextStep = Math.max(step, detectedStep);
+                    if (nextStep !== step || stepTitle !== lastTitle) {
+                        step = nextStep;
+                        lastTitle = stepTitle;
+                        sendStep(step, stepTitle, `[${idx + 1}/${serversToRun.length}] ${msg}`);
+                    }
+
+                    sendLog(msg, step, lastTitle);
+                },
+            });
+
+            const ok = Boolean(result && result.success);
+            if (!ok) allOk = false;
+
+            if (dbServer?.id) {
+                try {
+                    await rpaModel.updateVynfinanceServerRunStatus(
+                        dbServer.id,
+                        ok ? "SUCCESS" : "FAILED",
+                        ok ? null : (result?.message || `${modeTitle} automation failed`),
+                        compCode
+                    );
+                } catch (_) {}
+            }
+
+            perServerResults.push({
+                serverId: dbServer?.id || null,
+                serverName,
+                shortcut: shortcutName,
+                success: ok,
+                status: result?.status || (ok ? "SUCCESS" : "FAILED"),
+                message: result?.message || "",
+            });
+
+            sendLog(
+                `${ok ? "✅" : "❌"} [SERVER ${idx + 1}/${serversToRun.length}] ${serverName}: ${ok ? "COMPLETED SUCCESSFULLY" : (result?.message || "FAILED")}`,
+                4,
+                ok ? "Completed" : "Failed"
+            );
+            sendLog(
+                isDesktopReport
+                    ? `🔌 [SERVER ${idx + 1}/${serversToRun.length}] Disconnected RDP from '${shortcutName}'${dbServer?.server_ip ? ` (${dbServer.server_ip})` : ""}.`
+                    : `🔌 [SERVER ${idx + 1}/${serversToRun.length}] Disconnected RDP from '${shortcutName}'${dbServer?.server_ip ? ` (${dbServer.server_ip})` : ""}; remote DMS processes kept active on server.`,
+                4,
+                ok ? "Completed" : "Failed"
+            );
+            if (idx + 1 < serversToRun.length && !clientClosed) {
+                await new Promise((r) => setTimeout(r, 1500));
+            }
+        }
+
+        clearInterval(keepaliveTimer);
+        const passedCount = perServerResults.filter((r) => r.success).length;
+        const summaryMsg =
+            serversToRun.length === 1
+                ? (perServerResults[0]?.message || (allOk ? `${modeTitle} executed successfully.` : `${modeTitle} failed.`))
+                : `Completed ${passedCount}/${serversToRun.length} active ${modeTitle} server(s): ${perServerResults.map((r) => `${r.shortcut}=${r.success ? "OK" : "FAILED"}`).join(", ")}`;
+
+        if (mode === "dms") {
+            try {
+                const { sendRpaWhatsAppAlert } = require("./rpaStudio.service");
+                if (typeof sendRpaWhatsAppAlert === "function") {
+                    const failCount = perServerResults.length - passedCount;
+                    const details = perServerResults.map((r) => `${r.shortcut || "DMS"}: ${r.success ? "OK" : "FAILED"}`).join(", ");
+                    await sendRpaWhatsAppAlert({
+                        compCode,
+                        dealerName: `All DMS (${perServerResults.length || 1})`,
+                        processName: "DMS Integration",
+                        statusMessage: `${passedCount} OK, ${failCount} FAILED | ${details}`,
+                    });
+                }
+            } catch (_) {}
+        }
+
+        if (allOk) {
+            writeSse({
+                type: "complete",
+                completed: true,
+                success: true,
+                message: summaryMsg,
+                servers: perServerResults,
+                timestamp: new Date().toISOString(),
+            });
+        } else {
+            writeSse({
+                type: "error",
+                completed: true,
+                success: false,
+                message: summaryMsg,
+                servers: perServerResults,
+                timestamp: new Date().toISOString(),
+            });
+        }
+        if (!res.writableEnded) res.end();
+    } catch (err) {
+        clearInterval(keepaliveTimer);
+        console.error(`[RPA-CONTROLLER] ${modeTitle} stream error:`, err);
+        writeSse({
+            type: "error",
+            completed: true,
+            success: false,
+            message: err.message,
+            error: err.message,
+            timestamp: new Date().toISOString(),
+        });
+        if (!res.writableEnded) res.end();
+    }
+}
+
+/**
+ * Live SSE stream for VYNFINANCE DMS Automation (Unicorn & All Active DMS Servers sequential queue).
+ * GET /api/rpa/dms/live-stream?shortcut=ALL_ACTIVE_DMS_SERVERS
+ */
+async function streamDmsAutomation(req, res) {
+    return streamVynfinanceBatch(req, res, "dms");
+}
+
+/**
+ * Live SSE stream for VYNFINANCE Email Automation (Rana Motors 2-Mail Process & Active Email Servers).
+ * GET /api/rpa/vynfinance-email/live-stream?shortcut=ALL_ACTIVE_EMAIL_SERVERS&dateFrom=...&dateUpto=...
+ */
+async function streamVynfinanceEmailAutomation(req, res) {
+    return streamVynfinanceBatch(req, res, "email");
+}
+
+/**
+ * Live SSE stream for Suwalka 5-Sheet Excel Merge & Consolidated Email Dispatch.
+ * GET /api/rpa/vynfinance-merge/live-stream?shortcut=Suwalka Motors Start-up&dateFrom=...&dateUpto=...
+ */
+async function streamVynfinanceMergeAutomation(req, res) {
+    return streamVynfinanceBatch(req, res, "merge");
+}
+
+/**
+ * GET /api/rpa/dms/latest-screen
+ * Serves the latest live screenshot captured from the active Linux RPA session
+ */
+async function getDmsLatestScreen(req, res) {
+    try {
+        const fs = require("fs");
+        const os = require("os");
+        const path = require("path");
+        const lastDir = process.env.RPA_LINUX_RESULT_DIR || path.join(os.homedir(), "RPA", "rpa_last");
+        const candidates = [
+            { file: path.join(lastDir, "latest.jpg"), mime: "image/jpeg" },
+            { file: path.join(lastDir, "latest.png"), mime: "image/png" },
+        ];
+
+        for (const c of candidates) {
+            if (fs.existsSync(c.file)) {
+                const buf = await fs.promises.readFile(c.file);
+                if (buf && buf.length > 100) {
+                    res.setHeader("Content-Type", c.mime);
+                    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+                    res.setHeader("Pragma", "no-cache");
+                    res.setHeader("Expires", "0");
+                    return res.send(buf);
+                }
+            }
+        }
+
+        return res.status(204).end();
+    } catch (err) {
+        if (err && err.code === "ENOENT") {
+            return res.status(204).end();
+        }
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
  * GET /api/rpa/vynfinance/servers
  */
 async function listVynfinanceServers(req, res) {
     try {
-        const compCode = req.headers.compcode || req.query.compcode || req.body?.compcode || "devteam";
+        const compCode = req.headers.compcode || req.query.compcode || req.body?.compcode;
         const servers = await rpaModel.getVynfinanceServers(compCode);
         res.json({ success: true, count: servers.length, servers });
     } catch (err) {
@@ -1126,7 +1643,7 @@ async function listVynfinanceServers(req, res) {
  */
 async function saveVynfinanceServer(req, res) {
     try {
-        const compCode = req.headers.compcode || req.query.compcode || req.body?.compcode || "devteam";
+        const compCode = req.headers.compcode || req.query.compcode || req.body?.compcode;
         const data = req.body;
         if (!data.server_name || !data.shortcut_name) {
             return res.status(400).json({ success: false, error: "server_name and shortcut_name are required." });
@@ -1156,7 +1673,7 @@ async function saveVynfinanceServer(req, res) {
  */
 async function updateVynfinanceServer(req, res) {
     try {
-        const compCode = req.headers.compcode || req.query.compcode || req.body?.compcode || "devteam";
+        const compCode = req.headers.compcode || req.query.compcode || req.body?.compcode ;
         const id = parseInt(req.params.id, 10);
         const data = req.body;
 
@@ -1184,7 +1701,7 @@ async function updateVynfinanceServer(req, res) {
  */
 async function deleteVynfinanceServer(req, res) {
     try {
-        const compCode = req.headers.compcode || req.query.compcode || req.body?.compcode || "devteam";
+        const compCode = req.headers.compcode || req.query.compcode || req.body?.compcode ;
         const id = parseInt(req.params.id, 10);
         await rpaModel.deleteVynfinanceServer(id, compCode);
         res.json({ success: true, message: "Server configuration deleted successfully." });
@@ -1199,12 +1716,61 @@ async function deleteVynfinanceServer(req, res) {
  */
 async function toggleVynfinanceServer(req, res) {
     try {
-        const compCode = req.headers.compcode || req.query.compcode || req.body?.compcode || "devteam";
+        const compCode = req.headers.compcode || req.query.compcode || req.body?.compcode ;
         const id = parseInt(req.params.id, 10);
         await rpaModel.toggleVynfinanceServerActive(id, compCode);
         res.json({ success: true, message: "Server status toggled successfully." });
     } catch (err) {
         console.error("[RPA-CONTROLLER] Toggle Vynfinance Server error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * POST /api/rpa/vynfinance/servers/:id/toggle-process
+ * Body: { process: "dms" | "email" | "merge" }
+ */
+async function toggleVynfinanceServerProcess(req, res) {
+    try {
+        const compCode = req.headers.compcode || req.query.compcode || req.body?.compcode;
+        const id = parseInt(req.params.id, 10);
+        const processType = (req.body?.process || req.query?.process || "dms").toLowerCase();
+        await rpaModel.toggleVynfinanceServerProcess(id, processType, compCode);
+        res.json({ success: true, message: `Server ${processType.toUpperCase()} status toggled successfully.` });
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Toggle Vynfinance Server Process error:", err);
+        res.status(500).json({ success: false, error: err.message });
+    }
+}
+
+/**
+ * GET /api/rpa/vynfinance/email-processes
+ * Returns master catalog of configurable Email processes
+ */
+async function getVynfinanceEmailProcesses(req, res) {
+    res.json({
+        success: true,
+        processes: rpaModel.EMAIL_PROCESS_CATALOG || [],
+    });
+}
+
+/**
+ * POST /api/rpa/vynfinance/servers/:id/toggle-email-process
+ * Body: { processId: "ICM_DELV_DATE" | "ICM_BND" | ... }
+ */
+async function toggleVynfinanceEmailProcess(req, res) {
+    try {
+        const compCode = req.headers.compcode || req.query.compcode || req.body?.compcode;
+        const id = parseInt(req.params.id, 10);
+        const processId = req.body?.processId || req.query?.processId || req.body?.process;
+        const email_processes = await rpaModel.toggleVynfinanceEmailProcess(id, processId, compCode);
+        res.json({
+            success: true,
+            email_processes,
+            message: `Email process '${processId}' toggled successfully.`,
+        });
+    } catch (err) {
+        console.error("[RPA-CONTROLLER] Toggle Vynfinance Email Process error:", err);
         res.status(500).json({ success: false, error: err.message });
     }
 }
@@ -1293,11 +1859,18 @@ module.exports = {
     streamDealerEmailAutomation,
     triggerVynfinanceLogin,
     streamVynfinanceAutomation,
+    streamVynfinanceEmailAutomation,
+    streamVynfinanceMergeAutomation,
+    streamDmsAutomation,
+    getDmsLatestScreen,
     listVynfinanceServers,
     saveVynfinanceServer,
     updateVynfinanceServer,
     deleteVynfinanceServer,
     toggleVynfinanceServer,
+    toggleVynfinanceServerProcess,
+    getVynfinanceEmailProcesses,
+    toggleVynfinanceEmailProcess,
     getRpaConfigList,
     updateRpaConfig,
 };

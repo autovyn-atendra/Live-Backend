@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { execSync } = require("child_process");
 const { chromium } = require("playwright");
 
 const SCREENSHOTS_DIR = path.resolve(__dirname, "../../downloads/rpa/screenshots");
@@ -95,11 +96,32 @@ function isConfigured() {
 }
 
 /**
+ * Known paths where Google Chrome or Chromium can be pre-installed on Linux/Windows/macOS
+ */
+const SYSTEM_BROWSER_PATHS = [
+    process.env.PLAYWRIGHT_CHROME_PATH,
+    process.env.CHROME_BIN,
+    process.env.PUPPETEER_EXECUTABLE_PATH,
+    // Linux standard paths
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/snap/bin/chromium",
+    "/usr/lib/chromium/chrome",
+    // Windows standard paths
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+].filter(Boolean);
+
+/**
  * Smart Browser Launcher:
- * 1. Tries Playwright bundled Chromium
- * 2. If missing, automatically falls back to system Google Chrome (channel: 'chrome')
- * 3. If Chrome missing, automatically falls back to system Microsoft Edge (channel: 'msedge')
- * Eliminates browser binary download issues and firewall/SSL download errors completely!
+ * 1. Checks if any installed Chrome/Chromium binary exists on system
+ * 2. Tries Playwright bundled Chromium
+ * 3. Falls back to channel: 'chrome' or 'msedge'
+ * 4. Auto-runs `npx playwright install chromium` if missing!
  */
 async function launchBrowser(launchOptions = {}) {
     const baseArgs = [
@@ -107,44 +129,71 @@ async function launchBrowser(launchOptions = {}) {
         "--disable-setuid-sandbox",
         "--disable-dev-shm-usage",
         "--disable-gpu",
+        "--disable-software-rasterizer",
+        "--no-first-run",
+        "--no-default-browser-check",
         ...(launchOptions.args || []),
     ];
 
-    // 1. Try bundled Playwright Chromium
+    // Strategy 1: Check existing system binaries on Linux/Windows
+    for (const binPath of SYSTEM_BROWSER_PATHS) {
+        if (fs.existsSync(binPath)) {
+            try {
+                console.log(`[PLAYWRIGHT-SERVICE] Launching system browser at: ${binPath}`);
+                return await chromium.launch({
+                    ...launchOptions,
+                    executablePath: binPath,
+                    args: baseArgs,
+                });
+            } catch (sysErr) {
+                console.warn(`[PLAYWRIGHT-SERVICE] Failed launching system browser at ${binPath}: ${sysErr.message}`);
+            }
+        }
+    }
+
+    // Strategy 2: Bundled Playwright Chromium
     try {
         return await chromium.launch({
             ...launchOptions,
             args: baseArgs,
         });
     } catch (defaultErr) {
-        console.warn(`[PLAYWRIGHT-SERVICE] Bundled Chromium not available: ${defaultErr.message}`);
+        console.warn(`[PLAYWRIGHT-SERVICE] Bundled Chromium not ready: ${defaultErr.message}`);
 
-        // 2. Fallback to system Google Chrome (pre-installed on PC, zero downloads needed!)
-        try {
-            console.log("[PLAYWRIGHT-SERVICE] Auto-fallback: Launching installed Google Chrome (channel: 'chrome')...");
-            return await chromium.launch({
-                ...launchOptions,
-                channel: "chrome",
-                args: baseArgs,
-            });
-        } catch (chromeErr) {
-            console.warn(`[PLAYWRIGHT-SERVICE] Installed Chrome not available: ${chromeErr.message}`);
-
-            // 3. Fallback to system Microsoft Edge (pre-installed on all Windows 10/11 machines)
+        // Strategy 3: Try channels 'chrome' or 'msedge'
+        for (const channel of ["chrome", "msedge", "chromium"]) {
             try {
-                console.log("[PLAYWRIGHT-SERVICE] Auto-fallback: Launching installed Microsoft Edge (channel: 'msedge')...");
+                console.log(`[PLAYWRIGHT-SERVICE] Trying browser channel: '${channel}'...`);
                 return await chromium.launch({
                     ...launchOptions,
-                    channel: "msedge",
+                    channel,
                     args: baseArgs,
                 });
-            } catch (edgeErr) {
-                console.error("[PLAYWRIGHT-SERVICE] All browser launch strategies failed.");
-                throw new Error(
-                    `[PLAYWRIGHT-SERVICE] Could not launch browser. Neither Playwright Chromium, Google Chrome, nor Microsoft Edge could be opened. Details: ${defaultErr.message}`
-                );
+            } catch (_) {}
+        }
+
+        // Strategy 4: Auto-download Playwright Chromium on-the-fly if missing
+        if (defaultErr.message.includes("Executable doesn't exist") || defaultErr.message.includes("npx playwright install")) {
+            console.log("[PLAYWRIGHT-SERVICE] ⚡ Attempting automatic 'npx playwright install chromium'...");
+            try {
+                execSync("npx playwright install chromium", {
+                    stdio: "inherit",
+                    timeout: 180000,
+                    env: process.env,
+                });
+                console.log("[PLAYWRIGHT-SERVICE] ✅ Playwright chromium installed. Retrying launch...");
+                return await chromium.launch({
+                    ...launchOptions,
+                    args: baseArgs,
+                });
+            } catch (installErr) {
+                console.error("[PLAYWRIGHT-SERVICE] Auto-install failed:", installErr.message);
             }
         }
+
+        throw new Error(
+            `[PLAYWRIGHT-SERVICE] Playwright browser is not installed on this server. Please run: 'npx playwright install chromium' in the backend directory. Details: ${defaultErr.message}`
+        );
     }
 }
 
@@ -682,7 +731,7 @@ async function downloadAttendanceReport(options = {}) {
     }
 
     const attendanceUrl = options.reportUrl || process.env.ERP_ATTENDANCE_REPORT_URL || "https://devs.autovyn.com/autovyn/payroll/reports/Attendance_Report";
-    const downloadDir = options.outputDir || process.env.RPA_ATTENDANCE_DOWNLOAD_DIR || path.join("D:\\ERP\\RPA\\downloads", "attendance");
+    const downloadDir = options.outputDir || require("./rpaPaths").resolveRpaDir("RPA_ATTENDANCE_DOWNLOAD_DIR", "downloads/attendance", path.join("D:\\ERP\\RPA\\downloads", "attendance"));
     const timeoutMs = options.timeoutMs || config.timeoutMs || 60000;
     const headless = options.headless !== undefined ? options.headless : config.headless;
 

@@ -7,7 +7,7 @@ IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'RPA_Jobs' AND type = 'U')
 BEGIN
     CREATE TABLE dbo.RPA_Jobs (
         Job_Id BIGINT IDENTITY(1,1) NOT NULL,
-        Comp_Code VARCHAR(20) NOT NULL,
+        Comp_Code VARCHAR(20) NOT NULL DEFAULT 'DBCON',
         Message_Id NVARCHAR(255) NOT NULL,
         Attachment_Id NVARCHAR(255) NULL,
         Sender_Email NVARCHAR(255) NOT NULL,
@@ -71,8 +71,8 @@ IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'RPA_Dealer_Mailboxes' AND 
 BEGIN
     CREATE TABLE dbo.RPA_Dealer_Mailboxes (
         Connection_Id BIGINT IDENTITY(1,1) NOT NULL,
-        Comp_Code VARCHAR(20) NOT NULL,
-        User_Id VARCHAR(100) NOT NULL ,
+        Comp_Code VARCHAR(20) NOT NULL DEFAULT 'devteam',
+        User_Id VARCHAR(100) NOT NULL DEFAULT 'admin',
         Provider VARCHAR(20) NOT NULL, -- 'GMAIL' or 'OUTLOOK'
         Mailbox_Email NVARCHAR(255) NOT NULL,
         Encrypted_Refresh_Token NVARCHAR(MAX) NOT NULL,

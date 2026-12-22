@@ -1,5 +1,15 @@
 const jwt = require("jsonwebtoken");
 
+function extractJwtToken(req) {
+  const rawToken =
+    req?.headers?.authorization ||
+    req?.headers?.token ||
+    req?.headers?.["x-access-token"] ||
+    "";
+  const cleaned = String(rawToken).replace(/^Bearer\s+/i, "").trim();
+  return cleaned || null;
+}
+
 // Define the authentication middleware function
 const authenticateUser = (req, res, next) => {
   console.log("-------------------------");
@@ -25,7 +35,9 @@ const authenticateUser = (req, res, next) => {
     req.path.includes("/lead") ||
     req.path.includes("/test-plan-reminder") ||
     req.path.includes("/galagps") ||
-    req.path.includes("/rpa")
+    req.path.includes("/rpa") ||
+    req.path.startsWith("/ai") ||
+    req.path.startsWith("/api/ai")
   ) {
     return next();
   }
@@ -79,4 +91,4 @@ const authenticateUser2 = (req, res, next) => {
 
 // Use the authentication middleware with Express.js for all routes except /login
 
-module.exports = { authenticateUser, authenticateUser2 };
+module.exports = { authenticateUser, authenticateUser2, extractJwtToken };

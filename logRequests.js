@@ -1,53 +1,66 @@
+"use strict";
+
 const fs = require("fs");
 const path = require("path");
+const { runWithRequestContext } = require("./utils/requestContext");
+const {
+  sanitizeText,
+  redactSqlForLog,
+  sanitizeObject,
+  sanitizeCompCodePath,
+} = require("./utils/securityRedactor");
+
+const MAX_LOGGED_QUERIES = 50;
 
 const logRequests = (req, res, next) => {
-    const compCode = req.headers.compcode || "defaultDB"; // Extract database from headers
-    const date = new Date().toISOString().split("T")[0];
-    const logDir = `logs/${compCode}`;
-    const logFilePath = `${logDir}/${date}.log`;
+  const safeCompCode = sanitizeCompCodePath(req.headers?.compcode || "defaultDB");
+  const date = new Date().toISOString().split("T")[0];
+  const logDir = path.join("logs", safeCompCode);
+  const logFilePath = path.join(logDir, `${date}.log`);
 
-    // Ensure log directory exists
-    if (!fs.existsSync(logDir)) {
-        fs.mkdirSync(logDir, { recursive: true });
+  if (!fs.existsSync(logDir)) {
+    fs.mkdirSync(logDir, { recursive: true });
+  }
+
+  const requestLog = {
+    timestamp: new Date().toISOString(),
+    method: req.method,
+    url: sanitizeText(req.originalUrl || req.url || ""),
+    body: sanitizeObject(req.body || {}),
+    compcode: safeCompCode,
+    user: req.headers?.name ? "[REDACTED_USER_HEADER]" : "N/A",
+    queries: [],
+  };
+
+  const logQuery = (query) => {
+    if (requestLog.queries.length < MAX_LOGGED_QUERIES) {
+      requestLog.queries.push(redactSqlForLog(query));
     }
+  };
 
-    const requestLog = {
-        timestamp: new Date().toISOString(),
-        url: req.originalUrl,
-        body: req.body,
-        compcode: req.headers.compcode || "N/A",
-        user:req.headers.name|| "N/A",
-        queries: [], // To store Sequelize queries
-    };
+  req.logQuery = logQuery;
 
-    // Capture Sequelize queries
-    const logQuery = (query) => {
-        requestLog.queries.push(query);
-    };
+  const writeRequestLog = () => {
+    if (res.locals._requestLogWritten) return;
+    res.locals._requestLogWritten = true;
+    try {
+      const entry = {
+        request: {
+          ...requestLog,
+          statusCode: res.statusCode,
+        },
+      };
+      fs.appendFile(logFilePath, JSON.stringify(entry) + "\n", () => {});
+    } catch (_) {
+      // Logging must never crash request handling
+    }
+  };
 
-    req.logQuery = logQuery; // Attach to req so it can be used in route handlers
+  res.on("finish", writeRequestLog);
 
-    // Capture response data
-    const originalSend = res.send;
-    res.send = function (data) {
-        // const responseLog = {
-        //     response: data,
-        //     status: res.statusCode,
-        // };
-
-        const logEntry = {
-            request: requestLog,
-            // response: responseLog,
-        };
-
-        fs.appendFileSync(logFilePath, JSON.stringify(logEntry) + "\n");
-
-        originalSend.apply(res, arguments);
-    };
-
+  runWithRequestContext({ logQuery }, () => {
     next();
+  });
 };
 
 module.exports = logRequests;
-

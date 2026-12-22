@@ -1,0 +1,4438 @@
+{
+  "catalog_version": "1.0.0",
+  "project": "AutoVyn ERP",
+  "database_type": "Microsoft SQL Server",
+  "description": "Comprehensive schema dictionary and business rules catalog for AutoVyn ERP core tables",
+  "tables": {
+    "Misc_Mst": {
+      "tableName": "Misc_Mst",
+      "displayName": "Universal Master Lookup Table",
+      "module": "MASTER",
+      "primaryKey": [
+        "UTD"
+      ],
+      "description": "Universal master lookup repository storing 70+ ERP master dropdown categories partitioned by Misc_Type.",
+      "typeColumn": "Misc_Type",
+      "codeColumn": "Misc_Code",
+      "nameColumn": "Misc_Name",
+      "misc_type_mapping": {
+        "11": "Department Master (Links with EMPLOYEEMASTER.DEPT, Expense.Dept)",
+        "17": "Enquiry Source Master (Walk-in, Digital, Referral, Social Media)",
+        "18": "Payment Mode Master (Cash, UPI, NEFT, Cheque, RTGS)",
+        "19": "Cancel Reason Master (Booking / order cancellation reasons)",
+        "31": "Product Group Master (Spares, accessories, lubes)",
+        "32": "Mechanic Master (Workshop technician allocation)",
+        "51": "Tyre Master",
+        "54": "Tyre Category Master",
+        "58": "Chapter Type Master (GST/HSN tariff codes)",
+        "59": "Bank Name Master",
+        "60": "Customer Segment Master",
+        "61": "Customer Category Master",
+        "71": "Godown Master (Spare parts & inventory stock warehouses)",
+        "72": "UOM Master (Units of Measurement)",
+        "73": "Tariff Class Master",
+        "85": "Branch Master (Links with EMPLOYEEMASTER.LOCATION, Godown_Mst.Branch_Code)",
+        "92": "Leave Master & Policy (Casual Leave, Half Day Leave, Sick Leave, Privilege Leave) with day count value (Misc_Dtl3: 1=Full Day, 0.5=Half Day), advance apply limit (CC_Group), post apply limit (CC_Ledg), max continuous days (Continuous_Max), backdated restricted flag (dis_back_date: 1=disabled, 0/null=allowed), parent half-leave link (Misc_HOD), and applicability (Assessable_Column in 1,2,3,4). Links with attendancetable.mipunch_reason",
+        "95": "Employee Designation (Links with EMPLOYEEMASTER.DESG)",
+        "404": "Cost Center Master (Accounting cost centres)",
+        "610": "Deduction Master",
+        "620": "Team Leader Master",
+        "627": "Channel Master (Arena, Nexa, Commercial, TrueValue)",
+        "637": "RTO Type",
+        "638": "Insurance Type",
+        "639": "Extended Warranty Type",
+        "641": "Vehicle Type",
+        "657": "Marital Status",
+        "660": "RTO Insurance Master",
+        "663": "Discount Master",
+        "666": "EMP Notice Period Master",
+        "676": "TaskManagement Module"
+      },
+      "columns": {
+        "UTD": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique identity key"
+        },
+        "Misc_Type": {
+          "type": "int",
+          "nullable": false,
+          "description": "Master category identifier"
+        },
+        "Misc_Code": {
+          "type": "int",
+          "nullable": true,
+          "description": "Unique code used as foreign key in transaction tables"
+        },
+        "Misc_Name": {
+          "type": "nvarchar(75)",
+          "nullable": true,
+          "description": "Display name/title of the master entry"
+        },
+        "Misc_Abbr": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "Short code or abbreviation"
+        },
+        "Loc_code": {
+          "type": "int",
+          "nullable": false,
+          "description": "Branch/Location code"
+        },
+        "Misc_Add1": {
+          "type": "nvarchar(70)",
+          "nullable": true,
+          "description": "Address line 1"
+        },
+        "Misc_Add2": {
+          "type": "nvarchar(70)",
+          "nullable": true,
+          "description": "Address line 2"
+        },
+        "Misc_Add3": {
+          "type": "nvarchar(70)",
+          "nullable": true,
+          "description": "Address line 3"
+        },
+        "Misc_Phon": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "Landline phone"
+        },
+        "Misc_Mob": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "Mobile contact"
+        },
+        "Misc_Desig": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "Designation"
+        },
+        "Misc_HOD": {
+          "type": "int",
+          "nullable": true,
+          "description": "HOD Employee Code"
+        },
+        "Join_Date": {
+          "type": "smalldatetime",
+          "nullable": true,
+          "description": "Joining date"
+        },
+        "Birth_Date": {
+          "type": "smalldatetime",
+          "nullable": true,
+          "description": "Birth date"
+        },
+        "Exp_Date": {
+          "type": "smalldatetime",
+          "nullable": true,
+          "description": "Expiry date"
+        },
+        "Tally_Vch": {
+          "type": "nvarchar(100)",
+          "nullable": true,
+          "description": "Tally voucher mapping"
+        },
+        "SPL_REM": {
+          "type": "nvarchar(300)",
+          "nullable": true,
+          "description": "Special remarks"
+        }
+      }
+    },
+    "Account_No_Api": {
+      "tableName": "Account_No_Api",
+      "displayName": "Bank Account Penny-Drop Verification Log",
+      "module": "BANKING_PAYROLL",
+      "primaryKey": [
+        "UTD"
+      ],
+      "foreignKeys": [
+        {
+          "column": "account_number",
+          "referencesTable": "EMPLOYEEMASTER",
+          "referencesColumn": "BANKACCOUNTNO"
+        }
+      ],
+      "description": "Real-time bank account and IFSC penny-drop verification logs (RazorpayX / Cashfree). Joins with EMPLOYEEMASTER on EMPLOYEEMASTER.BANKACCOUNTNO = Account_No_Api.account_number. raw_response JSON contains account_status ('VALID' or 'INVALID'), name_at_bank, bank_name, branch, utr, and account_status_code.",
+      "synonyms": [
+        "bank verify",
+        "account verify",
+        "bank account verify",
+        "account_no_api",
+        "penny drop",
+        "bank account valid",
+        "bank account invalid",
+        "name_at_bank",
+        "account_status",
+        "raw_response",
+        "khata verify"
+      ],
+      "sampleQueries": [
+        "AU19795988 ka bank account verify hai kya",
+        "select E.BANKACCOUNTNO, A.account_number, raw_response from Account_No_Api A inner join EMPLOYEEMASTER E on E.BANKACCOUNTNO = A.account_number where EMPCODE = 'AU19795988'",
+        "Kitne employees ka bank account valid hai aur kitne ka invalid",
+        "Invalid bank accounts ki list do",
+        "Kiska kiska bank account verify hai"
+      ],
+      "columns": {
+        "UTD": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique record ID"
+        },
+        "Ifsc": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "11-character bank IFSC code"
+        },
+        "account_number": {
+          "type": "varchar(100)",
+          "nullable": false,
+          "description": "Bank account number verified (links to EMPLOYEEMASTER.BANKACCOUNTNO)"
+        },
+        "code": {
+          "type": "int",
+          "nullable": true,
+          "description": "API status response code (200 = Success)"
+        },
+        "timestamp": {
+          "type": "bigint",
+          "nullable": true,
+          "description": "Epoch timestamp from banking API"
+        },
+        "message": {
+          "type": "varchar(255)",
+          "nullable": true,
+          "description": "Verification response message"
+        },
+        "account_exists": {
+          "type": "tinyint",
+          "nullable": true,
+          "description": "1 = Active & Verified (VALID), 0 = Invalid / Failed (INVALID)"
+        },
+        "name_at_bank": {
+          "type": "varchar(200)",
+          "nullable": true,
+          "description": "Registered account holder name returned by bank"
+        },
+        "transaction_id": {
+          "type": "varchar(100)",
+          "nullable": true,
+          "description": "Bank verification transaction ID"
+        },
+        "raw_response": {
+          "type": "nvarchar(max)",
+          "nullable": true,
+          "description": "Full raw JSON payload from bank gateway containing result.account_status ('VALID'/'INVALID'), bank_name, branch, utr, micr, etc."
+        },
+        "Created_At": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Verification execution timestamp"
+        }
+      }
+    },
+    "Approval_Matrix": {
+      "tableName": "Approval_Matrix",
+      "displayName": "Multi-Level Workflow Approval Matrix & Hierarchy",
+      "module": "HR_WORKFLOW",
+      "primaryKey": [
+        "UTD"
+      ],
+      "foreignKeys": [
+        {
+          "column": "empcode",
+          "referencesTable": "EMPLOYEEMASTER",
+          "referencesColumn": "EMPCODE"
+        },
+        {
+          "column": "approver1_A",
+          "referencesTable": "EMPLOYEEMASTER",
+          "referencesColumn": "EMPCODE"
+        },
+        {
+          "column": "approver1_B",
+          "referencesTable": "EMPLOYEEMASTER",
+          "referencesColumn": "EMPCODE"
+        },
+        {
+          "column": "approver2_A",
+          "referencesTable": "EMPLOYEEMASTER",
+          "referencesColumn": "EMPCODE"
+        },
+        {
+          "column": "approver2_B",
+          "referencesTable": "EMPLOYEEMASTER",
+          "referencesColumn": "EMPCODE"
+        },
+        {
+          "column": "approver3_A",
+          "referencesTable": "EMPLOYEEMASTER",
+          "referencesColumn": "EMPCODE"
+        },
+        {
+          "column": "approver3_B",
+          "referencesTable": "EMPLOYEEMASTER",
+          "referencesColumn": "EMPCODE"
+        }
+      ],
+      "description": "Multi-tier workflow approval hierarchy (Level 1 Primary/Alternate, Level 2 Primary/Alternate, Level 3 Primary/Alternate) configured per employee and per business module (attdence, democar, gatepass, Lead_Management, expense, purchase, travel).",
+      "synonyms": [
+        "approval matrix",
+        "approval authority",
+        "approvers",
+        "approver",
+        "approver1_A",
+        "approver1_B",
+        "approver2_A",
+        "approver2_B",
+        "approver3_A",
+        "approver3_B",
+        "attendance approver",
+        "democar approver",
+        "gatepass approver",
+        "lead management approver",
+        "approval level",
+        "approval hierarchy"
+      ],
+      "sampleQueries": [
+        "197003 ka approval matrix batao",
+        "select module_code,* from Approval_Matrix where empcode = '197003'",
+        "197003 ka attdence module me approver kaun hai",
+        "democar approval authority kaun hai",
+        "gatepass approval matrix do",
+        "Lead_Management me kiska approval lagega"
+      ],
+      "columns": {
+        "UTD": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique key"
+        },
+        "module_code": {
+          "type": "varchar(100)",
+          "nullable": true,
+          "description": "Workflow module (attdence, democar, gatepass, Lead_Management, expense, purchase, travel)"
+        },
+        "empcode": {
+          "type": "varchar(20)",
+          "nullable": true,
+          "description": "Employee code being approved (links to EMPLOYEEMASTER.EMPCODE)"
+        },
+        "approver1_A": {
+          "type": "varchar(20)",
+          "nullable": true,
+          "description": "Level 1 Primary Approver Employee Code (links to EMPLOYEEMASTER.EMPCODE)"
+        },
+        "approver1_B": {
+          "type": "varchar(20)",
+          "nullable": true,
+          "description": "Level 1 Alternate / Parallel Approver Employee Code"
+        },
+        "approver2_A": {
+          "type": "varchar(20)",
+          "nullable": true,
+          "description": "Level 2 Primary Approver Employee Code"
+        },
+        "approver2_B": {
+          "type": "varchar(20)",
+          "nullable": true,
+          "description": "Level 2 Alternate / Parallel Approver Employee Code"
+        },
+        "approver3_A": {
+          "type": "varchar(25)",
+          "nullable": true,
+          "description": "Level 3 Primary Approver Employee Code"
+        },
+        "approver3_B": {
+          "type": "varchar(25)",
+          "nullable": true,
+          "description": "Level 3 Alternate / Parallel Approver Employee Code"
+        },
+        "APPROVER1_MINLIMIT": {
+          "type": "numeric(18,2)",
+          "nullable": true,
+          "description": "Level 1 approval financial minimum limit"
+        },
+        "APPROVER1_MAXLIMIT": {
+          "type": "numeric(18,2)",
+          "nullable": true,
+          "description": "Level 1 approval financial maximum limit"
+        },
+        "APPROVER2_MINLIMIT": {
+          "type": "numeric(18,2)",
+          "nullable": true,
+          "description": "Level 2 approval financial minimum limit"
+        },
+        "APPROVER2_MAXLIMIT": {
+          "type": "numeric(18,2)",
+          "nullable": true,
+          "description": "Level 2 approval financial maximum limit"
+        },
+        "APPROVER3_MINLIMIT": {
+          "type": "numeric(18,2)",
+          "nullable": true,
+          "description": "Level 3 approval financial minimum limit"
+        },
+        "APPROVER3_MAXLIMIT": {
+          "type": "numeric(18,2)",
+          "nullable": true,
+          "description": "Level 3 approval financial maximum limit"
+        },
+        "Branch": {
+          "type": "varchar(10)",
+          "nullable": true,
+          "description": "Branch code linking to Misc_Mst (Misc_Type = 85)"
+        },
+        "Created_by": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "User who configured the approval rule"
+        },
+        "ValidFrom": {
+          "type": "datetime2",
+          "nullable": false,
+          "description": "Effective start date"
+        },
+        "ValidTo": {
+          "type": "datetime2",
+          "nullable": false,
+          "description": "Expiry date (9999-12-31 for active rules)"
+        },
+        "Created_At": {
+          "type": "datetime",
+          "nullable": false,
+          "description": "Creation timestamp"
+        }
+      }
+    },
+    "Asset_Issue": {
+      "tableName": "Asset_Issue",
+      "displayName": "IT & Company Asset Allocation Register",
+      "module": "IT_ASSETS",
+      "primaryKey": [
+        "UTD"
+      ],
+      "foreignKeys": [
+        {
+          "column": "Emp_Code",
+          "referencesTable": "EMPLOYEEMASTER",
+          "referencesColumn": "EMPCODE"
+        }
+      ],
+      "description": "Manages IT and physical assets (Laptops, Desktops, Phones, Sim cards, Vehicles, Hardware) assigned to employees with issue, return/revoke, and lost dates.",
+      "synonyms": [
+        "asset",
+        "assets",
+        "aset",
+        "laptop",
+        "laptops",
+        "desktop",
+        "computer",
+        "phone",
+        "mobile phone",
+        "device",
+        "devices",
+        "equipment",
+        "allotted",
+        "allotment",
+        "assigned",
+        "issue",
+        "issued",
+        "revoke",
+        "revoked",
+        "saman",
+        "hardware"
+      ],
+      "sampleQueries": [
+        "1911028 ko kon kon se asset diye gaye hai",
+        "ise kon se asset issue kiye hai",
+        "LAKHAN BHARDWAJ ko laptop mila hai kya",
+        "AU19795967 ke pass kaun sa device hai",
+        "total kitne laptop issue hue hai"
+      ],
+      "columns": {
+        "UTD": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique record ID"
+        },
+        "SRNO": {
+          "type": "int",
+          "nullable": true,
+          "description": "Employee SRNO or sequential serial number"
+        },
+        "Emp_Code": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "Assigned employee code (links to EMPLOYEEMASTER.EMPCODE)"
+        },
+        "Aset_Code": {
+          "type": "nvarchar(250)",
+          "nullable": true,
+          "description": "Asset barcode/tag ID/short code or device model (e.g. 10002, VIVO PHONE, A5300POF, DELL)"
+        },
+        "Aset_Name": {
+          "type": "nvarchar(500)",
+          "nullable": true,
+          "description": "Device title/model name (e.g. LAPTOP, VIVO Y11, ASUS LAPTOP, DELL LATITUDE)"
+        },
+        "Asset_Serial_no": {
+          "type": "nvarchar(100)",
+          "nullable": true,
+          "description": "Hardware physical serial number / service tag (e.g. 10001, 1291010, MS12, 111)"
+        },
+        "Asset_Type": {
+          "type": "nvarchar(100)",
+          "nullable": true,
+          "description": "Asset classification type (e.g. Fixed, Movable, IT Asset)"
+        },
+        "Asset_category": {
+          "type": "varchar(200)",
+          "nullable": true,
+          "description": "Major category (IT, NONIT, ADMIN, NONE)"
+        },
+        "It_category": {
+          "type": "varchar(200)",
+          "nullable": true,
+          "description": "Subcategory (LAPTOP, DESKTOP, PHONE, MOUSE)"
+        },
+        "Issue_Date": {
+          "type": "smalldatetime",
+          "nullable": true,
+          "description": "Date asset was handed over to employee"
+        },
+        "Issue_Rem": {
+          "type": "nvarchar(150)",
+          "nullable": true,
+          "description": "Issue remarks or approval note (e.g. approved by GM sir to provide new phone, new joining)"
+        },
+        "Revoke_Date": {
+          "type": "smalldatetime",
+          "nullable": true,
+          "description": "Return date (NULL if currently held/active with employee)"
+        },
+        "Revoke_User": {
+          "type": "int",
+          "nullable": true,
+          "description": "User ID who processed the revoke/return"
+        },
+        "Revoke_Cond": {
+          "type": "nvarchar(150)",
+          "nullable": true,
+          "description": "Condition upon return (OKAY, GOOD, DAMAGED)"
+        },
+        "Revoke_Rem": {
+          "type": "nvarchar(150)",
+          "nullable": true,
+          "description": "Revoke remarks"
+        },
+        "Lost_Date": {
+          "type": "date",
+          "nullable": true,
+          "description": "Date reported lost or stolen (if applicable)"
+        },
+        "Emp_Loc": {
+          "type": "nvarchar(100)",
+          "nullable": true,
+          "description": "Employee branch/location name"
+        },
+        "Emp_Dept": {
+          "type": "nvarchar(100)",
+          "nullable": true,
+          "description": "Employee department name"
+        },
+        "Loc_Code": {
+          "type": "int",
+          "nullable": true,
+          "description": "Location code"
+        },
+        "Inv_No": {
+          "type": "int",
+          "nullable": true,
+          "description": "Invoice number of asset purchase"
+        },
+        "uploaded_document": {
+          "type": "varchar(500)",
+          "nullable": true,
+          "description": "Path/URL to uploaded asset handover slip, bill, or invoice image"
+        },
+        "Created_by": {
+          "type": "nvarchar(100)",
+          "nullable": true,
+          "description": "User who created the asset issue entry"
+        },
+        "Created_At": {
+          "type": "datetime",
+          "nullable": false,
+          "description": "Creation timestamp"
+        }
+      }
+    },
+    "emp_varify": {
+      "tableName": "emp_varify",
+      "displayName": "Employee KYC & Identity Verification Register",
+      "module": "HR",
+      "primaryKey": [
+        "SRNO"
+      ],
+      "foreignKeys": [
+        {
+          "column": "EMPCODE",
+          "referencesTable": "EMPLOYEEMASTER",
+          "referencesColumn": "EMPCODE"
+        }
+      ],
+      "description": "Stores government KYC identity verification status (PAN Card verification, PAN Name match, Aadhaar validity, Aadhaar linked to PAN, and Aadhaar name match with employee master) for all employees.",
+      "synonyms": [
+        "pan verification",
+        "pan verify",
+        "pan card verified",
+        "pan name match",
+        "aadhaar verification",
+        "aadhaar verify",
+        "aadhaar card verify",
+        "aadhaar linked",
+        "aadhaar linked pan",
+        "aadhaar pan link",
+        "kyc status",
+        "kyc verification",
+        "emp verify",
+        "emp_varify",
+        "verification status",
+        "identity verification"
+      ],
+      "sampleQueries": [
+        "1972153 ka PAN aur Aadhaar verify hai kya",
+        "Aadhaar linked with PAN verification status batao",
+        "Kitne employees ka PAN card verified hai",
+        "Kis kis employee ka Aadhaar name match verify nahi hai",
+        "1979495 ka verification details do"
+      ],
+      "columns": {
+        "SRNO": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique record ID"
+        },
+        "EMPCODE": {
+          "type": "varchar(100)",
+          "nullable": false,
+          "description": "Employee Code linking to EMPLOYEEMASTER.EMPCODE"
+        },
+        "pan_card_ver": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "PAN Card format and authenticity verification status ('true'/'false'/1/0)"
+        },
+        "pan_name_match_ver": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "PAN registered name match with Employee Master name ('true'/'false'/1/0)"
+        },
+        "aadhaar_linked_ver": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Aadhaar number linkage and existence verified ('true'/'false'/1/0)"
+        },
+        "aadhaar_card_ver": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Aadhaar Card document verification status ('true'/'false'/1/0)"
+        },
+        "aadhaar_linked_pan_ver": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Aadhaar successfully linked with PAN card status ('true'/'false'/1/0)"
+        },
+        "aadhaar_name_match_emp_name": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Aadhaar card name match with Employee Master name ('true'/'false'/1/0)"
+        },
+        "Location": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Branch / Location code"
+        },
+        "Created_by": {
+          "type": "varchar(30)",
+          "nullable": true,
+          "description": "User who performed verification"
+        },
+        "Created_At": {
+          "type": "datetime",
+          "nullable": false,
+          "description": "Verification timestamp"
+        },
+        "ValidFrom": {
+          "type": "datetime2(7)",
+          "nullable": false,
+          "description": "System-versioned validity start time"
+        },
+        "ValidTo": {
+          "type": "datetime2(7)",
+          "nullable": false,
+          "description": "System-versioned validity end time"
+        }
+      }
+    },
+    "COMP_KEYDATA": {
+      "tableName": "COMP_KEYDATA",
+      "displayName": "Company Configuration & Feature Flags Matrix",
+      "module": "SYSTEM_CONFIG",
+      "primaryKey": [
+        "Comp_Code"
+      ],
+      "description": "Centralized company-level system configuration and module toggles (Sales, Service, HRMS, Accounts, WhatsApp, Approval limits).",
+      "columns": {
+        "Comp_Code": {
+          "type": "int",
+          "nullable": false,
+          "description": "Company code (links to Comp_Mst.Comp_Code)"
+        },
+        "M1": {
+          "type": "int",
+          "nullable": true,
+          "description": "Sales module toggle (1 = Enabled, 0 = Disabled)"
+        },
+        "M2": {
+          "type": "int",
+          "nullable": true,
+          "description": "Service module toggle"
+        },
+        "M3": {
+          "type": "int",
+          "nullable": true,
+          "description": "Spares module toggle"
+        },
+        "M4": {
+          "type": "int",
+          "nullable": true,
+          "description": "HRMS module toggle"
+        },
+        "M5": {
+          "type": "int",
+          "nullable": true,
+          "description": "Accounts module toggle"
+        },
+        "DUAL_APPRV": {
+          "type": "int",
+          "nullable": true,
+          "description": "Dual approval toggle"
+        },
+        "Attendance": {
+          "type": "varchar/int",
+          "nullable": true,
+          "description": "Attendance mobile punch toggle"
+        },
+        "Leave_App": {
+          "type": "varchar/int",
+          "nullable": true,
+          "description": "Leave application workflow toggle"
+        },
+        "Banking_Lim": {
+          "type": "int",
+          "nullable": true,
+          "description": "Maximum banking transaction approval limit"
+        },
+        "Discount": {
+          "type": "int",
+          "nullable": true,
+          "description": "Maximum vehicle discount limit cap"
+        },
+        "Whatsapp": {
+          "type": "int",
+          "nullable": true,
+          "description": "WhatsApp automated alerts toggle"
+        },
+        "PO_APRV": {
+          "type": "int",
+          "nullable": true,
+          "description": "Purchase order approval toggle"
+        }
+      }
+    },
+    "COMP_OFF_DTL": {
+      "tableName": "COMP_OFF_DTL",
+      "displayName": "Compensatory Off (Comp-Off) Earned & Availed Ledger",
+      "module": "HR_ATTENDANCE",
+      "primaryKey": [
+        "UTD"
+      ],
+      "description": "Tracks employee Compensatory Off credits earned by working on Weekly Offs/Holidays, approvals, and balance days.",
+      "columns": {
+        "UTD": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique key"
+        },
+        "EMPCODE": {
+          "type": "nvarchar(20)",
+          "nullable": false,
+          "description": "Employee code (links to EMPLOYEEMASTER.EMPCODE)"
+        },
+        "DATE": {
+          "type": "datetime",
+          "nullable": false,
+          "description": "Extra duty worked date"
+        },
+        "CO_TYPE": {
+          "type": "nvarchar(20)",
+          "nullable": true,
+          "description": "1 = Full Day, 0.5 = Half Day"
+        },
+        "CO_VAL": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Total earned comp-off credit"
+        },
+        "CO_AVAIL": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Availed/used comp-off days"
+        },
+        "LAPS_VAL": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Expired/lapsed comp-off days"
+        },
+        "CO_BAL": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Remaining available balance (CO_VAL - CO_AVAIL - LAPS_VAL)"
+        },
+        "APPR_BY": {
+          "type": "nvarchar(20)",
+          "nullable": true,
+          "description": "Approver employee code"
+        },
+        "APPR_STAT": {
+          "type": "nvarchar(10)",
+          "nullable": true,
+          "description": "Approval status ('1' = Approved, '0' = Pending, 'R' = Rejected)"
+        },
+        "laps_date": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Expiry date after which credit lapses"
+        }
+      }
+    },
+    "Comp_Mst": {
+      "tableName": "Comp_Mst",
+      "displayName": "Company Legal Profile & GSTIN Master",
+      "module": "COMPANY_MASTER",
+      "primaryKey": [
+        "Comp_Code"
+      ],
+      "description": "Legal company identity, registered office address, GSTIN, CIN, OEM Dealership code, and financial locking dates.",
+      "columns": {
+        "Comp_Code": {
+          "type": "tinyint",
+          "nullable": false,
+          "description": "Company code (1, 2)"
+        },
+        "Comp_Name": {
+          "type": "nvarchar(75)",
+          "nullable": true,
+          "description": "Registered company name"
+        },
+        "Comp_Add1": {
+          "type": "nvarchar(100)",
+          "nullable": true,
+          "description": "Registered address"
+        },
+        "City": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "Registered city"
+        },
+        "State": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "Registered state"
+        },
+        "State_Code": {
+          "type": "int",
+          "nullable": true,
+          "description": "GST state code (08 for RJ, 07 for DL)"
+        },
+        "GSTIN": {
+          "type": "nvarchar(20)",
+          "nullable": true,
+          "description": "15-digit GST identification number"
+        },
+        "comp_cin": {
+          "type": "nvarchar(30)",
+          "nullable": true,
+          "description": "Corporate Identity Number (CIN)"
+        },
+        "Dlr_Code": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "OEM parent brand dealer code"
+        },
+        "Fin_SYear": {
+          "type": "smalldatetime",
+          "nullable": true,
+          "description": "Financial year start date"
+        },
+        "Fin_EYear": {
+          "type": "smalldatetime",
+          "nullable": true,
+          "description": "Financial year end date"
+        },
+        "Bank_Name": {
+          "type": "nvarchar(60)",
+          "nullable": true,
+          "description": "Company billing bank name"
+        },
+        "Bank_Ac": {
+          "type": "nvarchar(60)",
+          "nullable": true,
+          "description": "Company billing bank account"
+        },
+        "Bank_IFSC": {
+          "type": "nvarchar(25)",
+          "nullable": true,
+          "description": "Company bank IFSC code"
+        },
+        "Lock_Date": {
+          "type": "date",
+          "nullable": true,
+          "description": "Financial backdate entry lock cutoff date"
+        }
+      }
+    },
+    "EMPLOYEE_BALANCE": {
+      "tableName": "EMPLOYEE_BALANCE",
+      "displayName": "Employee Advance & Monthly Deductions Balance",
+      "module": "HR_PAYROLL",
+      "primaryKey": [
+        "EMPCODE",
+        "MNTH",
+        "YR",
+        "DEDUCTION_TYPE"
+      ],
+      "description": "Employee salary advances, company loan repayments, and scheduled monthly payroll deductions.",
+      "columns": {
+        "EMPCODE": {
+          "type": "nvarchar(50)",
+          "nullable": false,
+          "description": "Employee code (links to EMPLOYEEMASTER.EMPCODE)"
+        },
+        "LOCATION": {
+          "type": "int",
+          "nullable": true,
+          "description": "Branch code linking to Misc_Mst (Misc_Type = 85)"
+        },
+        "OPENING_BALANCE": {
+          "type": "int",
+          "nullable": true,
+          "description": "Total advance/loan opening balance"
+        },
+        "MNTH": {
+          "type": "int",
+          "nullable": true,
+          "description": "Salary month (1 to 12)"
+        },
+        "YR": {
+          "type": "int",
+          "nullable": true,
+          "description": "Salary year (e.g. 2026)"
+        },
+        "DEDUCTIONS": {
+          "type": "numeric(18,2)",
+          "nullable": true,
+          "description": "Monthly deduction installment amount"
+        },
+        "DEDUCTION_TYPE": {
+          "type": "int",
+          "nullable": true,
+          "description": "Deduction type (links to Misc_Mst Misc_Type = 610)"
+        }
+      }
+    },
+    "EMP_DOCS": {
+      "tableName": "EMP_DOCS",
+      "displayName": "Employee Documents & Misspunch Proofs",
+      "module": "HR_DOCUMENTS",
+      "primaryKey": [
+        "Utd"
+      ],
+      "description": "Stores employee KYC files, onboarding documents, and GPS camera photos submitted for Misspunch attendance regularization.",
+      "columns": {
+        "Utd": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique record ID"
+        },
+        "EMP_CODE": {
+          "type": "nvarchar(20)",
+          "nullable": true,
+          "description": "Employee code (links to EMPLOYEEMASTER.EMPCODE)"
+        },
+        "DOC_NAME": {
+          "type": "nvarchar(100)",
+          "nullable": true,
+          "description": "File name"
+        },
+        "DOC_PATH": {
+          "type": "nvarchar(300)",
+          "nullable": true,
+          "description": "Storage relative file path"
+        },
+        "columndoc_type": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "Document category (Misspunch, Aadhar, PAN, Gatepass)"
+        },
+        "dateOffice": {
+          "type": "date",
+          "nullable": true,
+          "description": "Attendance date for misspunch"
+        },
+        "misspunch_inout": {
+          "type": "tinyint",
+          "nullable": true,
+          "description": "1 = IN Punch, 2 = OUT Punch"
+        },
+        "Created_Date": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Upload timestamp"
+        }
+      }
+    },
+    "Emp_Ded": {
+      "tableName": "Emp_Ded",
+      "displayName": "Employee Monthly Deductions Register",
+      "module": "HR_PAYROLL",
+      "primaryKey": [
+        "UTD"
+      ],
+      "foreignKeys": [
+        {
+          "column": "Emp_Id",
+          "referencesTable": "EMPLOYEEMASTER",
+          "referencesColumn": "EMPCODE"
+        },
+        {
+          "column": "Ded_Type",
+          "referencesTable": "Misc_Mst",
+          "referencesColumn": "Misc_Code",
+          "filter": "Misc_Type = 610"
+        }
+      ],
+      "description": "Monthly itemized payroll deductions (TDS, Loan EMIs, Advance recovery, Fines, Uniform, Mobile) and salary component arrears. Joins with Misc_Mst (where Misc_Type = 610) to get deduction head names.",
+      "synonyms": [
+        "deduction",
+        "deductions",
+        "katoti",
+        "salary deduction",
+        "ded_amt",
+        "ded_type",
+        "advance deduction",
+        "loan deduction",
+        "tds deduction",
+        "fine",
+        "penalty",
+        "arrear",
+        "arrears",
+        "emp_ded",
+        "kitna deduction hua",
+        "kisme deduction hua"
+      ],
+      "sampleQueries": [
+        "select top 100 E.*, M.Misc_Name as Deduction_Name from Emp_Ded E LEFT JOIN Misc_Mst M on E.Ded_Type = M.Misc_Code and M.Misc_Type = 610 where Emp_Id = '1953081' and (E.Deleted_By IS NULL or E.Deleted_By = '')",
+        "1953081 ka deduction kitna hua hai aur kisme hua hai batao",
+        "MAHAVIR ASHOK JAIN ka August 2024 ka deduction batao",
+        "August 2024 me kiska kiska deduction hua hai"
+      ],
+      "columns": {
+        "UTD": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique key"
+        },
+        "Ded_Type": {
+          "type": "int",
+          "nullable": false,
+          "description": "Deduction category code (links to Misc_Mst where Misc_Type = 610)"
+        },
+        "Emp_Id": {
+          "type": "nvarchar(15)",
+          "nullable": false,
+          "description": "Employee code (links to EMPLOYEEMASTER.EMPCODE)"
+        },
+        "Emp_Name": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "Employee name"
+        },
+        "Mnth": {
+          "type": "int",
+          "nullable": true,
+          "description": "Payroll month (1 to 12)"
+        },
+        "Yr": {
+          "type": "int",
+          "nullable": true,
+          "description": "Payroll year (e.g. 2024)"
+        },
+        "Rec_Date": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Deduction record date"
+        },
+        "Ded_Amt": {
+          "type": "money",
+          "nullable": true,
+          "description": "Deduction amount (INR)"
+        },
+        "Basic_Arr": {
+          "type": "money",
+          "nullable": true,
+          "description": "Basic salary arrear"
+        },
+        "HRA_ARR": {
+          "type": "money",
+          "nullable": true,
+          "description": "HRA arrear"
+        },
+        "Conv_Arr": {
+          "type": "money",
+          "nullable": true,
+          "description": "Conveyance arrear"
+        },
+        "Medical_Arr": {
+          "type": "money",
+          "nullable": true,
+          "description": "Medical arrear"
+        },
+        "Washing_Arr": {
+          "type": "money",
+          "nullable": true,
+          "description": "Washing allowance arrear"
+        },
+        "Ded_Rem": {
+          "type": "nvarchar(200)",
+          "nullable": true,
+          "description": "Deduction remarks / reason explanation"
+        },
+        "INCENTIVE_AMT": {
+          "type": "money",
+          "nullable": true,
+          "description": "Incentive amount adjustment"
+        },
+        "Entry_Mode": {
+          "type": "int",
+          "nullable": true,
+          "description": "Entry mode"
+        },
+        "Loc_Code": {
+          "type": "int",
+          "nullable": true,
+          "description": "Branch code linking to Misc_Mst (Misc_Type = 85)"
+        },
+        "Deleted_By": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Soft delete user (Active if NULL)"
+        },
+        "Deleted_On": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Soft delete timestamp"
+        }
+      }
+    },
+    "Emp_Incentive": {
+      "tableName": "Emp_Incentive",
+      "displayName": "Sales & Service Incentive Register",
+      "module": "HR_PAYROLL",
+      "primaryKey": [
+        "Autoid"
+      ],
+      "description": "Vehicle sales commission, accessories incentives, service target bonuses, advance adjustments, and net disbursement.",
+      "columns": {
+        "Autoid": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique key"
+        },
+        "Emp_Code": {
+          "type": "nvarchar(25)",
+          "nullable": true,
+          "description": "Employee code (links to EMPLOYEEMASTER.EMPCODE)"
+        },
+        "Emp_Name": {
+          "type": "nvarchar(150)",
+          "nullable": false,
+          "description": "Employee name"
+        },
+        "Incentive_Mnth": {
+          "type": "int",
+          "nullable": true,
+          "description": "Target achievement month (1 to 12)"
+        },
+        "Paid_Mnth": {
+          "type": "int",
+          "nullable": true,
+          "description": "Payment disbursement month (1 to 12)"
+        },
+        "Incentive_Year": {
+          "type": "int",
+          "nullable": true,
+          "description": "Performance year"
+        },
+        "Incentive_Type": {
+          "type": "nvarchar(150)",
+          "nullable": true,
+          "description": "Incentive category (Car Sales, MGA, EW, Finance)"
+        },
+        "Gross_Incentive": {
+          "type": "nvarchar(150)",
+          "nullable": true,
+          "description": "Gross incentive earned"
+        },
+        "TDS": {
+          "type": "money",
+          "nullable": true,
+          "description": "TDS deducted"
+        },
+        "Net_Amt": {
+          "type": "nvarchar(150)",
+          "nullable": true,
+          "description": "Net payable amount"
+        },
+        "Paid_Unpaid": {
+          "type": "nvarchar(150)",
+          "nullable": true,
+          "description": "'Paid', 'Unpaid', 'Hold'"
+        },
+        "HR_Aprvl": {
+          "type": "int",
+          "nullable": true,
+          "description": "HR approval status (1 = Approved)"
+        },
+        "Acnt_Aprvl": {
+          "type": "int",
+          "nullable": true,
+          "description": "Accounts approval status (1 = Approved)"
+        },
+        "Loc_Code": {
+          "type": "int",
+          "nullable": true,
+          "description": "Branch code linking to Misc_Mst (Misc_Type = 85)"
+        }
+      }
+    },
+    "Emp_Slryrun": {
+      "tableName": "Emp_Slryrun",
+      "displayName": "Monthly Salary Run Batch Control",
+      "module": "HR_PAYROLL",
+      "primaryKey": [
+        "Utd"
+      ],
+      "description": "Logs monthly payroll computation execution batches, iteration cycles (Rerun), and HR admin audit timestamps.",
+      "columns": {
+        "Utd": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique key"
+        },
+        "Emp_Code": {
+          "type": "nvarchar(20)",
+          "nullable": true,
+          "description": "Employee code (links to EMPLOYEEMASTER.EMPCODE)"
+        },
+        "Rerun": {
+          "type": "int",
+          "nullable": true,
+          "description": "Payroll month / computation iteration index"
+        },
+        "Type": {
+          "type": "nvarchar(10)",
+          "nullable": true,
+          "description": "Run type (REGULAR, HOLD, FINAL)"
+        },
+        "Created_by": {
+          "type": "nvarchar(30)",
+          "nullable": false,
+          "description": "HR admin username"
+        },
+        "Created_At": {
+          "type": "datetime",
+          "nullable": false,
+          "description": "Calculation execution timestamp"
+        },
+        "Loc_Code": {
+          "type": "int",
+          "nullable": true,
+          "description": "Branch code"
+        }
+      }
+    },
+    "Employee_AtnStatus": {
+      "tableName": "Employee_AtnStatus",
+      "displayName": "Attendance Status Codes & Pay Weights Master",
+      "module": "HR_ATTENDANCE",
+      "primaryKey": [
+        "Utd"
+      ],
+      "description": "Master table defining attendance symbols (P, A, WO, HD, PL, WOP, H), day pay weights (1.0, 0.5, 0.0, 2.0), penalty days, and UI colors.",
+      "columns": {
+        "Utd": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique key"
+        },
+        "Status": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Attendance status code (P, A, WO, HD, PL, WOP, H, LWP)"
+        },
+        "Value": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Day pay weight multiplier (1.00, 0.50, 0.00, 2.00)"
+        },
+        "Present": {
+          "type": "int",
+          "nullable": true,
+          "description": "1 = Present, 0 = Otherwise"
+        },
+        "Absent": {
+          "type": "int",
+          "nullable": true,
+          "description": "1 = Absent / LWP"
+        },
+        "HalfDay": {
+          "type": "int",
+          "nullable": true,
+          "description": "1 = Half Day"
+        },
+        "WeekOff": {
+          "type": "int",
+          "nullable": true,
+          "description": "1 = Weekly Off"
+        },
+        "Holiday": {
+          "type": "int",
+          "nullable": true,
+          "description": "1 = Holiday"
+        },
+        "penalty_days": {
+          "type": "decimal(19,2)",
+          "nullable": true,
+          "description": "Penalty days deducted"
+        },
+        "colorCode": {
+          "type": "varchar(10)",
+          "nullable": true,
+          "description": "HEX color code for UI calendar badge"
+        }
+      }
+    },
+    "FullFinal_Adjustments": {
+      "tableName": "FullFinal_Adjustments",
+      "displayName": "Employee Full & Final (F&F) Settlement Register",
+      "module": "HR_EXIT_MANAGEMENT",
+      "primaryKey": [
+        "ID"
+      ],
+      "description": "Calculates exit settlements, gratuity payouts, leave encashment, notice period recoveries, and loan clearances for relieved staff.",
+      "columns": {
+        "ID": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique key"
+        },
+        "EmpCode": {
+          "type": "varchar(50)",
+          "nullable": false,
+          "description": "Resigned employee code (links to EMPLOYEEMASTER.EMPCODE)"
+        },
+        "SalMonth": {
+          "type": "int",
+          "nullable": false,
+          "description": "Settlement month"
+        },
+        "SalYear": {
+          "type": "int",
+          "nullable": false,
+          "description": "Settlement year"
+        },
+        "Gratuity_Amount": {
+          "type": "decimal(18,2)",
+          "nullable": true,
+          "description": "Gratuity settlement amount"
+        },
+        "Leave_Encashment_Days": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Unavailed leave days encashed"
+        },
+        "Leave_Encashment_Amount": {
+          "type": "decimal(18,2)",
+          "nullable": true,
+          "description": "Leave encashment payout"
+        },
+        "Bonus_Amount": {
+          "type": "decimal(18,2)",
+          "nullable": true,
+          "description": "Pro-rata bonus payout"
+        },
+        "Notice_Pay_Recovery": {
+          "type": "decimal(18,2)",
+          "nullable": true,
+          "description": "Notice pay deducted for short notice"
+        },
+        "Other_Outstanding": {
+          "type": "decimal(18,2)",
+          "nullable": true,
+          "description": "Pending loans/recoveries subtracted"
+        }
+      }
+    },
+    "Godown_Mst": {
+      "tableName": "Godown_Mst",
+      "displayName": "Branch Showrooms & Stock Godowns Master",
+      "module": "BRANCH_MASTER",
+      "primaryKey": [
+        "Comp_Code",
+        "Godw_Code"
+      ],
+      "description": "Complete dealership branch network, showroom addresses, workshop service centers, parts godowns, GSTINs, and bank details.",
+      "columns": {
+        "Comp_Code": {
+          "type": "tinyint",
+          "nullable": false,
+          "description": "Company code"
+        },
+        "Godw_Code": {
+          "type": "tinyint",
+          "nullable": false,
+          "description": "Branch code (matches EMPLOYEEMASTER.LOCATION & Misc_Type = 85)"
+        },
+        "Godw_Name": {
+          "type": "nvarchar(75)",
+          "nullable": true,
+          "description": "Branch/Showroom full name"
+        },
+        "Godw_Add1": {
+          "type": "nvarchar(100)",
+          "nullable": true,
+          "description": "Street address line 1"
+        },
+        "City": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "Branch city"
+        },
+        "State": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "Branch state"
+        },
+        "Pin_Code": {
+          "type": "nvarchar(20)",
+          "nullable": true,
+          "description": "Postal pincode"
+        },
+        "Phone": {
+          "type": "nvarchar(30)",
+          "nullable": true,
+          "description": "Contact number"
+        },
+        "GST_No": {
+          "type": "nvarchar(20)",
+          "nullable": true,
+          "description": "Branch GSTIN"
+        },
+        "Bank_Name": {
+          "type": "nvarchar(60)",
+          "nullable": true,
+          "description": "Branch receiving bank"
+        },
+        "Bank_Ac": {
+          "type": "nvarchar(60)",
+          "nullable": true,
+          "description": "Branch receiving bank account"
+        },
+        "Bank_IFSC": {
+          "type": "nvarchar(25)",
+          "nullable": true,
+          "description": "Branch bank IFSC"
+        }
+      }
+    },
+    "IFSC_CODE_API": {
+      "tableName": "IFSC_CODE_API",
+      "displayName": "National Bank & IFSC Code Directory",
+      "module": "BANKING",
+      "primaryKey": [
+        "UTD"
+      ],
+      "description": "National directory of all RBI registered bank branches with IFSC, MICR, address, city, and NEFT/RTGS/IMPS/UPI capabilities.",
+      "columns": {
+        "UTD": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique key"
+        },
+        "IFSC": {
+          "type": "varchar(20)",
+          "nullable": false,
+          "description": "11-digit IFSC code"
+        },
+        "BANK": {
+          "type": "varchar(100)",
+          "nullable": false,
+          "description": "Bank name (HDFC, SBI, ICICI, Axis)"
+        },
+        "BANKCODE": {
+          "type": "varchar(10)",
+          "nullable": false,
+          "description": "4-character bank code prefix"
+        },
+        "BRANCH": {
+          "type": "varchar(100)",
+          "nullable": false,
+          "description": "Branch location name"
+        },
+        "ADDRESS": {
+          "type": "varchar(255)",
+          "nullable": false,
+          "description": "Street address"
+        },
+        "CITY": {
+          "type": "varchar(100)",
+          "nullable": false,
+          "description": "City"
+        },
+        "STATE": {
+          "type": "varchar(100)",
+          "nullable": false,
+          "description": "State"
+        },
+        "MICR": {
+          "type": "varchar(20)",
+          "nullable": true,
+          "description": "9-digit MICR code"
+        },
+        "NEFT": {
+          "type": "bit",
+          "nullable": true,
+          "description": "1 = NEFT Supported"
+        },
+        "RTGS": {
+          "type": "bit",
+          "nullable": true,
+          "description": "1 = RTGS Supported"
+        },
+        "IMPS": {
+          "type": "bit",
+          "nullable": true,
+          "description": "1 = IMPS Supported"
+        }
+      }
+    },
+    "NewCar_Sale_Register": {
+      "tableName": "NewCar_Sale_Register",
+      "displayName": "New Vehicle Sales & Invoicing Register",
+      "module": "VEHICLE_SALES",
+      "primaryKey": [
+        "Inv_No",
+        "Chassis"
+      ],
+      "description": "Core commercial and tax invoicing register for all new car deliveries, customer details, VIN/Chassis numbers, models, and GST tax.",
+      "columns": {
+        "Inv_No": {
+          "type": "nvarchar(50)",
+          "nullable": false,
+          "description": "GST Tax Invoice Number"
+        },
+        "Inv_dt": {
+          "type": "date",
+          "nullable": true,
+          "description": "Invoice date"
+        },
+        "Del_DT": {
+          "type": "date",
+          "nullable": true,
+          "description": "Actual physical vehicle delivery date"
+        },
+        "Status": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "'INVOICED', 'DELIVERED', 'CANCELLED'"
+        },
+        "CANCEL_DATE": {
+          "type": "date",
+          "nullable": true,
+          "description": "Cancellation date (NULL for active sales)"
+        },
+        "Model": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "Car model (SWIFT, BALENO, BREZZA, ERTIGA)"
+        },
+        "Variant_DESC": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "Variant (VXI, ZXI, LXI CNG, DELTA)"
+        },
+        "Fuel_Type": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "'PETROL', 'CNG', 'HYBRID', 'DIESEL'"
+        },
+        "Clr_DESC": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "Vehicle color"
+        },
+        "Chassis": {
+          "type": "nvarchar(50)",
+          "nullable": false,
+          "description": "17-digit VIN / Chassis Number"
+        },
+        "Engine": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "Engine serial number"
+        },
+        "Customer_Name": {
+          "type": "nvarchar(100)",
+          "nullable": true,
+          "description": "Customer full name"
+        },
+        "Mobile1": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "Primary mobile number"
+        },
+        "City": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "Customer city"
+        },
+        "DSE": {
+          "type": "nvarchar(100)",
+          "nullable": true,
+          "description": "Sales consultant employee name/code"
+        },
+        "Team_Lead": {
+          "type": "nvarchar(100)",
+          "nullable": true,
+          "description": "Team leader name/code"
+        },
+        "Outlet1": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "Showroom outlet branch"
+        },
+        "Hypo": {
+          "type": "nvarchar(100)",
+          "nullable": true,
+          "description": "Auto loan financier bank"
+        },
+        "Reg_No": {
+          "type": "nvarchar(50)",
+          "nullable": true,
+          "description": "RTO vehicle registration number"
+        },
+        "Inv_Amt": {
+          "type": "money",
+          "nullable": true,
+          "description": "Total On-Road Invoiced Value"
+        },
+        "Discount": {
+          "type": "money",
+          "nullable": true,
+          "description": "Dealer discount amount"
+        },
+        "MGA_Sold_Amt": {
+          "type": "nvarchar/money",
+          "nullable": true,
+          "description": "Maruti Genuine Accessories sold"
+        }
+      }
+    },
+    "REPORT_MST": {
+      "tableName": "REPORT_MST",
+      "displayName": "Dynamic Report Builder & Column Mapping Master",
+      "module": "DYNAMIC_REPORTS",
+      "primaryKey": [
+        "UTD"
+      ],
+      "description": "Configures dynamic report engine layouts, column display names, sorting sequences (field_seq), and report module blocks.",
+      "columns": {
+        "UTD": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique key"
+        },
+        "block_id": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Report block ID ('1', '2', '3')"
+        },
+        "block_name": {
+          "type": "varchar(100)",
+          "nullable": true,
+          "description": "Block category name ('EMPLOYEE', 'SALARY', 'ATTENDANCE')"
+        },
+        "table_name": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Physical SQL table name"
+        },
+        "column_name": {
+          "type": "varchar(100)",
+          "nullable": true,
+          "description": "Physical SQL column name"
+        },
+        "display_name": {
+          "type": "varchar(200)",
+          "nullable": true,
+          "description": "User-friendly header title in reports"
+        },
+        "field_seq": {
+          "type": "int",
+          "nullable": true,
+          "description": "Column position sequence"
+        },
+        "header_color": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Excel header HEX color"
+        },
+        "data_color": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Excel cell HEX color"
+        }
+      }
+    },
+    "SalaryReportTemplate": {
+      "tableName": "SalaryReportTemplate",
+      "displayName": "Custom Salary Report Templates",
+      "module": "HR_PAYROLL",
+      "primaryKey": [
+        "id"
+      ],
+      "description": "Saves user-defined salary report configurations with selected field arrays (referencing REPORT_MST) and location filters.",
+      "columns": {
+        "id": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique key"
+        },
+        "user_code": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Created user / admin username"
+        },
+        "template_name": {
+          "type": "varchar(100)",
+          "nullable": true,
+          "description": "Custom template name"
+        },
+        "selected_fields": {
+          "type": "varchar(MAX)",
+          "nullable": true,
+          "description": "JSON array of REPORT_MST.UTD field IDs"
+        },
+        "location_fields": {
+          "type": "varchar(MAX)",
+          "nullable": true,
+          "description": "JSON array of Branch Location codes"
+        },
+        "created_at": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Creation timestamp"
+        }
+      }
+    },
+    "machinerawpunch": {
+      "tableName": "machinerawpunch",
+      "displayName": "Biometric Machine Raw Punch Logs",
+      "module": "HR_ATTENDANCE",
+      "primaryKey": [
+        "cardno",
+        "officepunch"
+      ],
+      "description": "Raw biometric punch logs captured from physical fingerprint scanners, RFID smart card readers, and turnstiles.",
+      "columns": {
+        "cardno": {
+          "type": "char(30)",
+          "nullable": false,
+          "description": "Employee card number (links to EMPLOYEEMASTER.EMPCODE)"
+        },
+        "officepunch": {
+          "type": "smalldatetime",
+          "nullable": false,
+          "description": "Exact biometric scan timestamp"
+        },
+        "inout": {
+          "type": "char(1)",
+          "nullable": true,
+          "description": "'I' = IN Punch, 'O' = OUT Punch"
+        },
+        "mc_no": {
+          "type": "char(5)",
+          "nullable": true,
+          "description": "Machine/Terminal device ID ('01', '02')"
+        },
+        "intype": {
+          "type": "char(1)",
+          "nullable": true,
+          "description": "'F' = Fingerprint, 'C' = Card, 'P' = PIN"
+        },
+        "IsImport": {
+          "type": "int",
+          "nullable": true,
+          "description": "1 = Processed into attendancetable, 0 = Raw"
+        }
+      }
+    },
+    "overtime_policy": {
+      "tableName": "overtime_policy",
+      "displayName": "Overtime Slabs & Pay Weight Policy",
+      "module": "HR_ATTENDANCE",
+      "primaryKey": [
+        "UTD"
+      ],
+      "description": "Configures Overtime calculation minute slabs and pro-rata payable day weight multipliers (PValue).",
+      "slabs": [
+        {
+          "min": 0,
+          "max": 60,
+          "pvalue": 0,
+          "label": "Up to 1 hour (Grace buffer)"
+        },
+        {
+          "min": 60,
+          "max": 150,
+          "pvalue": 0.25,
+          "label": "1.0 to 2.5 hours (Quarter day pay)"
+        },
+        {
+          "min": 151,
+          "max": 330,
+          "pvalue": 0.5,
+          "label": "2.5 to 5.5 hours (Half day pay)"
+        },
+        {
+          "min": 331,
+          "max": 9999,
+          "pvalue": 1,
+          "label": "Above 5.5 hours (Full day pay)"
+        }
+      ],
+      "columns": {
+        "UTD": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique key"
+        },
+        "MinMinutes": {
+          "type": "int",
+          "nullable": true,
+          "description": "Starting extra minutes worked"
+        },
+        "MaxMinutes": {
+          "type": "int",
+          "nullable": true,
+          "description": "Ending extra minutes worked"
+        },
+        "PValue": {
+          "type": "decimal(5,2)",
+          "nullable": true,
+          "description": "Pay multiplier (0.00, 0.25, 0.50, 1.00)"
+        }
+      }
+    },
+    "SALARYSTRUCTURE": {
+      "tableName": "SALARYSTRUCTURE",
+      "displayName": "Employee CTC & Salary Structure Master",
+      "module": "HR_PAYROLL",
+      "primaryKey": [
+        "Emp_Code",
+        "Effective_date"
+      ],
+      "description": "Employee fixed agreed master monthly CTC package and component structure breakup (Gross_Salary, Basic, HRA, Conveyance, Medical, Washing, Uniform, Other) with revision history. Use this table when user asks for 'salary structure', 'CTC package', 'fixed salary breakup', or 'agreed CTC'.",
+      "queryRules": [
+        "Use SALARYSTRUCTURE when the question is about: 'salary structure', 'CTC breakup', 'fixed CTC', 'agreed package', 'basic HRA structure', or 'current salary structure'.",
+        "Filter by employee code using Emp_Code = @empCode (e.g. Emp_Code = '19001162').",
+        "Always sort by Effective_date DESC to get the latest active salary structure revision (ORDER BY Effective_date DESC).",
+        "Fixed Gross CTC package is in Gross_Salary. Fixed Basic is in Basic. Fixed HRA is in HRA. Conveyance is in Conveyance. Medical is in Medical. Washing is in Washing. Uniform is in Uniform. Other allowances is in Other.",
+        "CRITICAL DISTINCTION: For actual monthly earned salary, payslips, or specific month payout (e.g. 'April 2026 me kitni salary mili', 'net payable', 'actual earned'), query SALARYFILE table, NOT SALARYSTRUCTURE."
+      ],
+      "columns": {
+        "Emp_Code": {
+          "type": "nvarchar(50)",
+          "nullable": false,
+          "description": "Employee code (links to EMPLOYEEMASTER.EMPCODE)"
+        },
+        "Gross_Salary": {
+          "type": "money",
+          "nullable": true,
+          "description": "Total monthly Gross CTC"
+        },
+        "Basic": {
+          "type": "money",
+          "nullable": true,
+          "description": "Basic pay (base for PF/ESI/OT)"
+        },
+        "HRA": {
+          "type": "money",
+          "nullable": true,
+          "description": "House Rent Allowance"
+        },
+        "Conveyance": {
+          "type": "money",
+          "nullable": true,
+          "description": "Conveyance allowance"
+        },
+        "Medical": {
+          "type": "money",
+          "nullable": true,
+          "description": "Medical allowance"
+        },
+        "Washing": {
+          "type": "money",
+          "nullable": true,
+          "description": "Washing allowance"
+        },
+        "Other": {
+          "type": "money",
+          "nullable": true,
+          "description": "Special / Other allowance"
+        },
+        "Effective_date": {
+          "type": "date",
+          "nullable": false,
+          "description": "Salary revision effective date"
+        },
+        "Loc_Code": {
+          "type": "int",
+          "nullable": true,
+          "description": "Branch location code"
+        }
+      }
+    },
+    "SALARYFILE": {
+      "tableName": "SALARYFILE",
+      "displayName": "Monthly Employee Payroll & Salary Register",
+      "module": "HR_PAYROLL",
+      "primaryKey": [
+        "Emp_Code",
+        "SalMnth",
+        "salyear"
+      ],
+      "description": "Comprehensive monthly processed payroll register storing fixed structure pay, actual earned components (Gross_Earn, Basic_Earn, HRA_Earn, etc.), statutory & advance deductions (PF, ESIC, TDS, Loan, Advance, P1P2_DED), attendance day counts (Present_days, Monthdays, Absent, Leave), designation snapshot (Desig_Desc), and final net payable salary (Final_Payment).",
+      "queryRules": [
+        "Filter by specific month using SalMnth = @month (1-12) or SalMnth = @monthName (e.g. SalMnth = 4 for April).",
+        "Filter by specific year using salyear = @year (e.g. salyear = 2026).",
+        "Filter by employee using Emp_Code = @empCode (e.g. Emp_Code = '19001162').",
+        "Join with EMPLOYEEMASTER on SALARYFILE.Emp_Code = EMPLOYEEMASTER.EMPCODE.",
+        "Join with Misc_Mst for branch name on Misc_Mst.Misc_Code = SALARYFILE.Loc_Code AND Misc_Mst.Misc_Type = 85.",
+        "Net Payable Salary is in Final_Payment.",
+        "Actual Earned Gross Salary is in Gross_Earn (or Total_Earn).",
+        "Fixed Gross Package is in Gross (or Total).",
+        "Actual worked present days count is in Present_days. Total calendar days is in Monthdays. Absent days is in ABSENTVALUE / Off_days.",
+        "Employee designation snapshot in payroll is in Desig_Desc."
+      ],
+      "columns": {
+        "Emp_Code": {
+          "type": "varchar(100)",
+          "nullable": false,
+          "description": "Employee Code / ID (links to EMPLOYEEMASTER.EMPCODE)"
+        },
+        "Monthdays": {
+          "type": "decimal(6,2)",
+          "nullable": true,
+          "description": "Total calendar days in this salary month (e.g. 30, 31, 28)"
+        },
+        "Present_days": {
+          "type": "decimal(6,2)",
+          "nullable": true,
+          "description": "Total actual days employee was present at duty"
+        },
+        "Off_days": {
+          "type": "decimal(6,2)",
+          "nullable": true,
+          "description": "Weekly off days credited in month"
+        },
+        "Holiday_Leaves": {
+          "type": "decimal(6,2)",
+          "nullable": true,
+          "description": "Paid holiday and approved leave days credited"
+        },
+        "Total_Days": {
+          "type": "decimal(6,2)",
+          "nullable": true,
+          "description": "Total payable working days (Present + Off + Holiday + Leave)"
+        },
+        "Gross": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Fixed monthly structure gross salary package"
+        },
+        "Basic": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Fixed basic pay structure component"
+        },
+        "HRA": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Fixed House Rent Allowance structure component"
+        },
+        "CONVEN": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Fixed Conveyance Allowance component"
+        },
+        "Medical": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Fixed Medical Allowance component"
+        },
+        "Other": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Fixed Other Allowances component"
+        },
+        "Total": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Total fixed monthly package"
+        },
+        "Gross_Earn": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Actual earned gross salary for days worked"
+        },
+        "Basic_Earn": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Actual earned Basic pay for days worked"
+        },
+        "HRA_Earn": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Actual earned House Rent Allowance"
+        },
+        "CONVEN_Earn": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Actual earned Conveyance Allowance"
+        },
+        "Medical_Earn": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Actual earned Medical Allowance"
+        },
+        "Other_Earn": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Actual earned Other Allowances"
+        },
+        "Total_Earn": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Total actual earned gross salary before deductions"
+        },
+        "Arrear": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Past salary arrears added to earnings"
+        },
+        "Deducation": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Total statutory & non-statutory deductions amount"
+        },
+        "Advance": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Salary advance amount recovered"
+        },
+        "Final_Payment": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Final net payable salary credited to employee"
+        },
+        "Loc_Code": {
+          "type": "smallint",
+          "nullable": true,
+          "description": "Branch Location Code (links to Misc_Mst.Misc_Code WHERE Misc_Type = 85)"
+        },
+        "ServerId": {
+          "type": "int",
+          "nullable": true,
+          "description": "Server Instance ID"
+        },
+        "pf_chk": {
+          "type": "bit",
+          "nullable": true,
+          "description": "PF deduction applicable flag (1=Yes, 0=No)"
+        },
+        "esic_chk": {
+          "type": "bit",
+          "nullable": true,
+          "description": "ESIC deduction applicable flag (1=Yes, 0=No)"
+        },
+        "pf_employee": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Employee PF deduction (12%)"
+        },
+        "pf_employer": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Employer PF contribution"
+        },
+        "pf_emplpension": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Employer EPS pension contribution"
+        },
+        "pf_employer_admin": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "PF administrative charges"
+        },
+        "esic_employee": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Employee ESIC deduction (0.75%)"
+        },
+        "esic_employer": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Employer ESIC contribution (3.25%)"
+        },
+        "lwf_employee": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Labour Welfare Fund employee share"
+        },
+        "lwf_employer": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Labour Welfare Fund employer share"
+        },
+        "tds": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Tax Deducted at Source (TDS / Income Tax)"
+        },
+        "mob_ded": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Mobile phone bill recovery deduction"
+        },
+        "oth_ded": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Other miscellaneous deductions"
+        },
+        "EWF": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Employee Welfare Fund contribution"
+        },
+        "Bonus": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Performance / festival bonus payout"
+        },
+        "SalMnth": {
+          "type": "int",
+          "nullable": false,
+          "description": "Salary Month (1=Jan, 2=Feb, 3=Mar, 4=Apr, 5=May, 6=Jun, 7=Jul, 8=Aug, 9=Sep, 10=Oct, 11=Nov, 12=Dec)"
+        },
+        "MISC_DED": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Miscellaneous payroll deductions"
+        },
+        "MISC_EARN": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Miscellaneous earnings / allowances"
+        },
+        "P1P2_DED": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Late arrival / punch penalty deduction"
+        },
+        "PROF_TAX": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Professional Tax (PT) statutory deduction"
+        },
+        "Washing_Arr": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Washing allowance arrears"
+        },
+        "Medical_Arr": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Medical allowance arrears"
+        },
+        "Conv_Arr": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Conveyance arrears"
+        },
+        "Basic_Arr": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Basic pay arrears"
+        },
+        "HRA_Arr": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "HRA arrears"
+        },
+        "salyear": {
+          "type": "int",
+          "nullable": false,
+          "description": "Salary Year (e.g. 2026)"
+        },
+        "ABSENTVALUE": {
+          "type": "decimal(6,2)",
+          "nullable": true,
+          "description": "Total absent days count in month"
+        },
+        "LEAVEVALUE": {
+          "type": "decimal(6,2)",
+          "nullable": true,
+          "description": "Total leave days count in month"
+        },
+        "iPad_ded": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Company asset / iPad installment deduction"
+        },
+        "Mediclaim_ded": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Mediclaim insurance premium deduction"
+        },
+        "New_Uniform": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "New uniform cost recovery"
+        },
+        "Loan": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Company employee loan EMI recovery"
+        },
+        "Uni_Ded": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Uniform / union dues deduction"
+        },
+        "Suspend_Days": {
+          "type": "decimal(6,2)",
+          "nullable": true,
+          "description": "Suspension period days count"
+        },
+        "PF_EDLI": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "PF EDLI insurance contribution"
+        },
+        "HR_Aprvl": {
+          "type": "bit",
+          "nullable": true,
+          "description": "HR Payroll Verification Approval Flag (1=Approved)"
+        },
+        "Acnt_Aprvl": {
+          "type": "bit",
+          "nullable": true,
+          "description": "Accounts Department Approval Flag (1=Approved)"
+        },
+        "Chq_Print": {
+          "type": "bit",
+          "nullable": true,
+          "description": "Bank cheque / payment file generated flag"
+        },
+        "Sal_Disbursh": {
+          "type": "varchar(20)",
+          "nullable": true,
+          "description": "Salary disbursement status ('Y'/'N')"
+        },
+        "Chq_No": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Cheque / NEFT / RTGS payment reference number"
+        },
+        "Chq_Date": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Payment disbursement / cheque date"
+        },
+        "Disb_Pay": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Disbursed net amount"
+        },
+        "Bank_Name": {
+          "type": "varchar(100)",
+          "nullable": true,
+          "description": "Salary bank name"
+        },
+        "ChqPrint_Name": {
+          "type": "varchar(150)",
+          "nullable": true,
+          "description": "Employee name printed on payment instrument"
+        },
+        "Sal_Mode": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Payment Mode (BANK_TRANSFER, CHEQUE, CASH, NEFT)"
+        },
+        "Sal_OnHold": {
+          "type": "varchar(10)",
+          "nullable": true,
+          "description": "Salary on hold flag ('Y'/'N')"
+        },
+        "Bank_Ledger": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Accounting bank ledger code"
+        },
+        "PymtVch_Print": {
+          "type": "bit",
+          "nullable": true,
+          "description": "Payment voucher printed flag"
+        },
+        "AdvEmp_Ledger": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Employee advance accounting ledger code"
+        },
+        "Adv_JV": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Advance recovery Journal Voucher number"
+        },
+        "HoldEmp_Ledger": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "On-hold employee ledger code"
+        },
+        "Hold_JV": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "On-hold salary Journal Voucher number"
+        },
+        "Washing": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Fixed washing allowance structure component"
+        },
+        "Washing_Earn": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Actual earned washing allowance"
+        },
+        "INC_BATCH": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Incentive calculation batch ID"
+        },
+        "ENTRY_BATCH": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Payroll posting batch identifier"
+        },
+        "Penulty": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Disciplinary / attendance penalty deduction"
+        },
+        "OutStanding": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Outstanding balance dues"
+        },
+        "OT_Day": {
+          "type": "decimal(6,2)",
+          "nullable": true,
+          "description": "Total overtime days worked"
+        },
+        "OT_Amt": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Earned overtime amount"
+        },
+        "ESIC_WAGES": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Wages base used for ESIC calculation"
+        },
+        "Sal_Unpaid": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Unpaid salary carryforward amount"
+        },
+        "Lock_By": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "User ID who finalized / locked salary"
+        },
+        "Lock_Date": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Timestamp when salary was locked"
+        },
+        "Lock_Time": {
+          "type": "varchar(20)",
+          "nullable": true,
+          "description": "Time when salary was locked"
+        },
+        "Account_No": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Employee bank account number"
+        },
+        "Emp_Type": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Employment category (ONROLL, CONTRACT, PROBATION)"
+        },
+        "Reg_Desc": {
+          "type": "varchar(100)",
+          "nullable": true,
+          "description": "Region description / zone"
+        },
+        "Div_Desc": {
+          "type": "varchar(100)",
+          "nullable": true,
+          "description": "Division / business unit description"
+        },
+        "Sec_Desc": {
+          "type": "varchar(100)",
+          "nullable": true,
+          "description": "Department section description"
+        },
+        "Desig_Desc": {
+          "type": "varchar(100)",
+          "nullable": true,
+          "description": "Designation title snapshot (e.g. Sales Executive, Technician, Manager)"
+        },
+        "PFSALARY_LIMIT": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Provident Fund statutory wage limit"
+        },
+        "WO_OT": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Weekly off overtime amount"
+        },
+        "EARN_BONUS": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Earned festival / annual bonus"
+        },
+        "IT_DED": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Income tax monthly deduction"
+        },
+        "DD_CLUB": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Club / recreational deduction"
+        },
+        "oth_earn5": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Other earnings component 5"
+        },
+        "Dispute_Salary": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Disputed salary amount on hold"
+        },
+        "CTC": {
+          "type": "decimal(14,2)",
+          "nullable": true,
+          "description": "Total Cost to Company (CTC) package value"
+        }
+      }
+    },
+    "EMPLOYEEMASTER": {
+      "tableName": "EMPLOYEEMASTER",
+      "displayName": "Master Employee Database (257 Enterprise Columns)",
+      "module": "HR_PAYROLL",
+      "primaryKey": [
+        "UTD"
+      ],
+      "businessKey": [
+        "EMPCODE"
+      ],
+      "description": "Complete master repository of all 257 columns for active and separated employees including personal data, statutory KYC (Aadhaar, PAN, Passport, Driving License, PF, ESI, UAN), banking details, addresses, family details (Father, Mother, Spouse, Siblings), emergency contacts, career history, joining/probation/confirmation/exit dates, management hierarchy (Reporting 1/2/3, Supervisors), compensation (CTC, Gross, Allowances), mobile app permissions, and biometric IDs.",
+      "columns": {
+        "SRNO": {
+          "type": "smallint",
+          "description": "Serial number identity"
+        },
+        "EMPCODE": {
+          "type": "varchar(50)",
+          "description": "Primary Employee Code identifier"
+        },
+        "MSPIN": {
+          "type": "nvarchar(50)",
+          "description": "Maruti Suzuki PIN / Unique Auto PIN"
+        },
+        "TITLE": {
+          "type": "nvarchar(20)",
+          "description": "Salutation title (Mr./Ms./Dr.)"
+        },
+        "EMPFIRSTNAME": {
+          "type": "nvarchar(100)",
+          "description": "Employee First Name"
+        },
+        "EMPLASTNAME": {
+          "type": "nvarchar(100)",
+          "description": "Employee Last Name"
+        },
+        "PERMANENTADDRESS1": {
+          "type": "nvarchar(255)",
+          "description": "Permanent Address Line 1"
+        },
+        "PERMANENTADDRESS2": {
+          "type": "nvarchar(255)",
+          "description": "Permanent Address Line 2"
+        },
+        "PCITY": {
+          "type": "smallint",
+          "description": "Permanent City code (Misc_Mst link)"
+        },
+        "PPINCODE": {
+          "type": "nvarchar(20)",
+          "description": "Permanent Pincode"
+        },
+        "PSTATE": {
+          "type": "smallint",
+          "description": "Permanent State code"
+        },
+        "CURRENTADDRESS1": {
+          "type": "nvarchar(255)",
+          "description": "Current Address Line 1"
+        },
+        "CURRENTADDRESS2": {
+          "type": "nvarchar(255)",
+          "description": "Current Address Line 2"
+        },
+        "CCITY": {
+          "type": "smallint",
+          "description": "Current City code"
+        },
+        "CPINCODE": {
+          "type": "nvarchar(20)",
+          "description": "Current Pincode"
+        },
+        "CSTATE": {
+          "type": "smallint",
+          "description": "Current State code"
+        },
+        "LANDLINENO": {
+          "type": "nvarchar(50)",
+          "description": "Landline Phone Number"
+        },
+        "MOBILENO": {
+          "type": "nvarchar(50)",
+          "description": "Primary Mobile Number"
+        },
+        "EMERGENCYNAME": {
+          "type": "nvarchar(100)",
+          "description": "Emergency Contact Person Name"
+        },
+        "EMERGENCYNO": {
+          "type": "nvarchar(50)",
+          "description": "Emergency Contact Phone Number"
+        },
+        "PANNO": {
+          "type": "nvarchar(50)",
+          "description": "Permanent Account Number (PAN)"
+        },
+        "PFNO": {
+          "type": "nvarchar(50)",
+          "description": "Provident Fund (PF) Account Number"
+        },
+        "ESINO": {
+          "type": "nvarchar(50)",
+          "description": "Employee State Insurance (ESI) Number"
+        },
+        "PASSPORTNO": {
+          "type": "nvarchar(50)",
+          "description": "Passport Number"
+        },
+        "PASSEXPIRYDATE": {
+          "type": "smalldatetime",
+          "description": "Passport Expiry Date"
+        },
+        "BLOODGROUP": {
+          "type": "nvarchar(20)",
+          "description": "Blood Group (A+, B+, O+, AB+, etc.)"
+        },
+        "DOB": {
+          "type": "smalldatetime",
+          "description": "Date of Birth"
+        },
+        "GENDER": {
+          "type": "nvarchar(20)",
+          "description": "Gender (Male/Female/Other)"
+        },
+        "MARITALSTATUS": {
+          "type": "nvarchar(50)",
+          "description": "Marital Status (Single/Married/Divorced)"
+        },
+        "DOM": {
+          "type": "smalldatetime",
+          "description": "Date of Marriage / Wedding Anniversary"
+        },
+        "SKILLS": {
+          "type": "nvarchar(255)",
+          "description": "Technical & professional skills"
+        },
+        "BASICQUALIFICATION": {
+          "type": "nvarchar(100)",
+          "description": "Basic Educational Qualification (10th, 12th, Graduate)"
+        },
+        "PROFESSIONALQUALIFICATION": {
+          "type": "nvarchar(100)",
+          "description": "Professional Qualification (B.Tech, MBA, CA, Diploma)"
+        },
+        "FATHERNAME": {
+          "type": "nvarchar(100)",
+          "description": "Father Full Name"
+        },
+        "FATHEROCCUPATION": {
+          "type": "smallint",
+          "description": "Father Occupation code"
+        },
+        "FATHERCONTACTNO": {
+          "type": "nvarchar(50)",
+          "description": "Father Mobile/Contact Number"
+        },
+        "MOTHERNAME": {
+          "type": "nvarchar(100)",
+          "description": "Mother Full Name"
+        },
+        "MOTHERCONTACTNO": {
+          "type": "nvarchar(50)",
+          "description": "Mother Mobile/Contact Number"
+        },
+        "SPOUSENAME": {
+          "type": "nvarchar(100)",
+          "description": "Spouse (Wife/Husband) Full Name"
+        },
+        "SPOUSECONTACTNO": {
+          "type": "nvarchar(50)",
+          "description": "Spouse Mobile/Contact Number"
+        },
+        "SPOUSEGENDER": {
+          "type": "nvarchar(20)",
+          "description": "Spouse Gender"
+        },
+        "SIBLINGNAME": {
+          "type": "nvarchar(100)",
+          "description": "Brother/Sister Name"
+        },
+        "SIBLINGCONTACTNO": {
+          "type": "nvarchar(50)",
+          "description": "Sibling Contact Number"
+        },
+        "PREVIOUSCOMPANYNAME": {
+          "type": "nvarchar(150)",
+          "description": "Previous Employer / Company Name"
+        },
+        "PRECOMPCITY": {
+          "type": "smallint",
+          "description": "Previous Company City"
+        },
+        "PRECOMPCONTACTNO": {
+          "type": "nvarchar(50)",
+          "description": "Previous Company Contact Number"
+        },
+        "PREJOININGDATE": {
+          "type": "smalldatetime",
+          "description": "Previous Company Joining Date"
+        },
+        "PREENDDATE": {
+          "type": "smalldatetime",
+          "description": "Previous Company Relieving Date"
+        },
+        "PREDESIGNATION": {
+          "type": "nvarchar(100)",
+          "description": "Previous Designation"
+        },
+        "EMPREFERENCENAME": {
+          "type": "nvarchar(100)",
+          "description": "Reference Person Name"
+        },
+        "REFERENCEDESIGNATION": {
+          "type": "nvarchar(100)",
+          "description": "Reference Person Designation"
+        },
+        "ISMEDICALATTENTION": {
+          "type": "nvarchar(50)",
+          "description": "Medical Attention Required Flag"
+        },
+        "ISSERIOUSILLNESS": {
+          "type": "nvarchar(50)",
+          "description": "Serious Illness Flag"
+        },
+        "ISALLERGIES": {
+          "type": "nvarchar(50)",
+          "description": "Allergies Info"
+        },
+        "CORPORATEMAILID": {
+          "type": "nvarchar(100)",
+          "description": "Official Company Email Address"
+        },
+        "CURRENTJOINDATE": {
+          "type": "smalldatetime",
+          "description": "Official Current Date of Joining (DOJ)"
+        },
+        "PAYMENTMODE": {
+          "type": "nvarchar(50)",
+          "description": "Salary Payment Mode (Bank Transfer, Cheque, Cash)"
+        },
+        "BANKNAME": {
+          "type": "nvarchar(100)",
+          "description": "Bank Name for Salary Credit"
+        },
+        "BANKACCOUNTNO": {
+          "type": "varchar(100)",
+          "description": "Bank Account Number"
+        },
+        "EMPLOYEETYPE": {
+          "type": "nvarchar(50)",
+          "description": "Employee Type (Permanent, Contract, Probation, Trainee)"
+        },
+        "ORGANISATIONNAME": {
+          "type": "nvarchar(100)",
+          "description": "Organisation / Company Entity Name"
+        },
+        "SBU_FUNCTION": {
+          "type": "nvarchar(100)",
+          "description": "Strategic Business Unit Function"
+        },
+        "DIVISION": {
+          "type": "nvarchar(100)",
+          "description": "Company Division"
+        },
+        "REGION": {
+          "type": "smallint",
+          "description": "Region Code / Zone"
+        },
+        "UNIT": {
+          "type": "nvarchar(100)",
+          "description": "Operating Unit"
+        },
+        "SECTION": {
+          "type": "nvarchar(100)",
+          "description": "Working Section"
+        },
+        "LEVEL": {
+          "type": "nvarchar(50)",
+          "description": "Employee Management Level / Band"
+        },
+        "LOCATION": {
+          "type": "nvarchar(100)",
+          "description": "Branch / Work Location Name"
+        },
+        "ROLE": {
+          "type": "nvarchar(100)",
+          "description": "Job Role / Functional Role"
+        },
+        "EMPLOYEEDESIGNATION": {
+          "type": "nvarchar(100)",
+          "description": "Official Employee Designation"
+        },
+        "GRADE": {
+          "type": "nvarchar(50)",
+          "description": "Employee Grade (L1, L2, M1, etc.)"
+        },
+        "SUPERVISORID": {
+          "type": "smallint",
+          "description": "Reporting Manager / Supervisor ID"
+        },
+        "SUPERVISOR": {
+          "type": "nvarchar(100)",
+          "description": "Reporting Manager / Supervisor Name"
+        },
+        "ISTIMEVALIDATION": {
+          "type": "nvarchar(20)",
+          "description": "Time Validation Flag"
+        },
+        "ISPAYROLL": {
+          "type": "nvarchar(20)",
+          "description": "Include in Payroll Process Flag"
+        },
+        "PAYCYCLEDURATION": {
+          "type": "nvarchar(50)",
+          "description": "Pay Cycle Duration (Monthly)"
+        },
+        "PROBATIONPERIOD": {
+          "type": "nvarchar(50)",
+          "description": "Probation Period in Months/Days"
+        },
+        "PROBATIONLEAVES": {
+          "type": "nvarchar(50)",
+          "description": "Allowed Leaves during Probation"
+        },
+        "NOTICEPERIOD": {
+          "type": "nvarchar(50)",
+          "description": "Notice Period Duration (30 days, 60 days)"
+        },
+        "RELCODE": {
+          "type": "smallint",
+          "description": "Religion / Relation Code"
+        },
+        "Exp_Date": {
+          "type": "smalldatetime",
+          "description": "Contract / Work Expiry Date"
+        },
+        "Export_Type": {
+          "type": "tinyint",
+          "description": "Export Type Sync Flag"
+        },
+        "Loc_Code": {
+          "type": "smallint",
+          "description": "Branch / Location Numeric Code"
+        },
+        "ServerId": {
+          "type": "int",
+          "description": "Server Synchronization ID"
+        },
+        "DRIVINGLIC_ISSUEDATE": {
+          "type": "smalldatetime",
+          "description": "Driving License Issue Date"
+        },
+        "DRIVINGLIC_ISSUEPALACE": {
+          "type": "nvarchar(100)",
+          "description": "Driving License Issue Place"
+        },
+        "ACCOUNT_TYPE": {
+          "type": "nvarchar(50)",
+          "description": "Bank Account Type (Savings, Current, Salary)"
+        },
+        "PFTRUST_NO": {
+          "type": "nvarchar(50)",
+          "description": "PF Trust Registration Number"
+        },
+        "EMPHEIGHT": {
+          "type": "money",
+          "description": "Employee Height in cm"
+        },
+        "EMPWEIGHT": {
+          "type": "money",
+          "description": "Employee Weight in kg"
+        },
+        "P_NATIONALITY": {
+          "type": "nvarchar(50)",
+          "description": "Permanent Nationality (Indian)"
+        },
+        "UID_NO": {
+          "type": "nvarchar(50)",
+          "description": "Aadhaar / UID Card Number"
+        },
+        "ALTERNET_MAIL": {
+          "type": "nvarchar(100)",
+          "description": "Personal Alternate Email ID"
+        },
+        "EMPDEPENDENT": {
+          "type": "smallint",
+          "description": "Number of Dependents"
+        },
+        "CHILDREN_DETAIL": {
+          "type": "nvarchar(255)",
+          "description": "Details of Children"
+        },
+        "LANGUAGE_DETAIL": {
+          "type": "nvarchar(255)",
+          "description": "Languages Known (Hindi, English, etc.)"
+        },
+        "NOMINEE_DETAIL": {
+          "type": "smallint",
+          "description": "Nominee Detail Code"
+        },
+        "EMP_SHIFT": {
+          "type": "nvarchar(50)",
+          "description": "Assigned Work Shift Timing"
+        },
+        "PF": {
+          "type": "money",
+          "description": "PF Rate / Amount"
+        },
+        "PFSALARY_LIMIT": {
+          "type": "money",
+          "description": "PF Salary Ceiling Limit (e.g. 15000)"
+        },
+        "LWF": {
+          "type": "money",
+          "description": "Labour Welfare Fund (LWF) Amount"
+        },
+        "ESI_AMOUNT": {
+          "type": "money",
+          "description": "ESI Monthly Amount"
+        },
+        "BONUS_AMOUNT": {
+          "type": "money",
+          "description": "Annual / Festive Bonus Amount"
+        },
+        "MONTHLY_CTC": {
+          "type": "money",
+          "description": "Monthly Cost to Company (CTC)"
+        },
+        "ANNUAL_CTC": {
+          "type": "money",
+          "description": "Annual Cost to Company (CTC)"
+        },
+        "COMP_NAME": {
+          "type": "nvarchar(100)",
+          "description": "Company Legal Name"
+        },
+        "JOINING_TYPE": {
+          "type": "nvarchar(50)",
+          "description": "Joining Type (New, Rehire, Transfer)"
+        },
+        "BRANCH": {
+          "type": "varchar(100)",
+          "description": "Branch Code / Short Name"
+        },
+        "EMP_STATUS": {
+          "type": "nvarchar(50)",
+          "description": "Employee Master Status (Active, Resigned, Inactive)"
+        },
+        "USR_NAME": {
+          "type": "nvarchar(50)",
+          "description": "ERP User Login Name"
+        },
+        "APPLICATION_ID": {
+          "type": "nvarchar(50)",
+          "description": "Recruitment Application ID"
+        },
+        "APPROVED_AUTHO": {
+          "type": "nvarchar(100)",
+          "description": "Approved Authority Name"
+        },
+        "CREATED_BY": {
+          "type": "nvarchar(50)",
+          "description": "User who created this record"
+        },
+        "CREATED_ON": {
+          "type": "smalldatetime",
+          "description": "Record creation timestamp"
+        },
+        "LASTMODI_BY": {
+          "type": "nvarchar(50)",
+          "description": "User who last modified this record"
+        },
+        "LASTMODI_ON": {
+          "type": "smalldatetime",
+          "description": "Last modification timestamp"
+        },
+        "BIOMETRIC_ID": {
+          "type": "nvarchar(50)",
+          "description": "Biometric Machine Punch ID / Device User ID"
+        },
+        "PROPOSEDRETIRE_DATE": {
+          "type": "smalldatetime",
+          "description": "Proposed Retirement Date"
+        },
+        "LASTWOR_DATE": {
+          "type": "smalldatetime",
+          "description": "Last Working Date / Relieving Date"
+        },
+        "RELEVE_STATUS": {
+          "type": "nvarchar(50)",
+          "description": "Relieving Status (Relieved, Serving Notice, Hold)"
+        },
+        "ADUSER_NAME": {
+          "type": "nvarchar(50)",
+          "description": "Active Directory User Name"
+        },
+        "EXT_NO": {
+          "type": "nvarchar(20)",
+          "description": "Office Intercom / Extension Number"
+        },
+        "AUTOMAILER": {
+          "type": "nvarchar(50)",
+          "description": "Automated Emailer Subscription Flag"
+        },
+        "WEEKLYOFF": {
+          "type": "nvarchar(50)",
+          "description": "Weekly Off Day (Sunday, Monday, Rotational)"
+        },
+        "RESIGN_APPR": {
+          "type": "nvarchar(50)",
+          "description": "Resignation Approval Status"
+        },
+        "AX_EMP_CODE": {
+          "type": "nvarchar(50)",
+          "description": "Dynamics AX / ERP Integrated Employee Code"
+        },
+        "AX_BAL": {
+          "type": "real",
+          "description": "AX Advance / Ledger Balance"
+        },
+        "Prob_period": {
+          "type": "smalldatetime",
+          "description": "Probation End Date"
+        },
+        "empcode2": {
+          "type": "nvarchar(50)",
+          "description": "Secondary Employee Code"
+        },
+        "empcode3": {
+          "type": "nvarchar(50)",
+          "description": "Tertiary Employee Code"
+        },
+        "empcode4": {
+          "type": "nvarchar(50)",
+          "description": "Legacy Employee Code"
+        },
+        "ADHARNO": {
+          "type": "nvarchar(50)",
+          "description": "12-Digit Government Aadhaar Card Number"
+        },
+        "pfnumber": {
+          "type": "nvarchar(50)",
+          "description": "Provident Fund (PF) Member ID"
+        },
+        "esinumber": {
+          "type": "nvarchar(50)",
+          "description": "ESI Member IP Number"
+        },
+        "ein": {
+          "type": "nvarchar(50)",
+          "description": "Employer Identification Number (EIN)"
+        },
+        "mobile_limit": {
+          "type": "nvarchar(50)",
+          "description": "Corporate Mobile Bill Reimbursement Limit"
+        },
+        "Rec_Date": {
+          "type": "date",
+          "description": "Recruitment Date"
+        },
+        "ifsc_code": {
+          "type": "nvarchar(50)",
+          "description": "Bank IFSC Code"
+        },
+        "MOBILE_NO": {
+          "type": "nvarchar(50)",
+          "description": "Secondary / Alternate Mobile Number"
+        },
+        "pre_Exp": {
+          "type": "nvarchar(50)",
+          "description": "Prior Work Experience (Years/Months)"
+        },
+        "landline_no": {
+          "type": "nvarchar(50)",
+          "description": "Alternate Landline Phone"
+        },
+        "uidno": {
+          "type": "varchar(50)",
+          "description": "UID / Aadhaar string representation"
+        },
+        "CNATIONALITY": {
+          "type": "nvarchar(50)",
+          "description": "Current Nationality"
+        },
+        "Father_Mob": {
+          "type": "nvarchar(50)",
+          "description": "Father Direct Mobile Number"
+        },
+        "Mother_Mob": {
+          "type": "nvarchar(50)",
+          "description": "Mother Direct Mobile Number"
+        },
+        "Spouse_Mob": {
+          "type": "nvarchar(50)",
+          "description": "Spouse Direct Mobile Number"
+        },
+        "pfper": {
+          "type": "real",
+          "description": "PF Contribution Percentage (12%)"
+        },
+        "esiper": {
+          "type": "money",
+          "description": "ESI Contribution Percentage"
+        },
+        "IEMI": {
+          "type": "varchar(50)",
+          "description": "Registered Mobile Device IMEI Number"
+        },
+        "IsRW": {
+          "type": "int",
+          "description": "Read/Write Permission Flag"
+        },
+        "Reporting_1": {
+          "type": "nvarchar(100)",
+          "description": "First Level Reporting Manager Name/Code"
+        },
+        "Reporting_2": {
+          "type": "nvarchar(100)",
+          "description": "Second Level Reporting Manager Name/Code"
+        },
+        "Reporting_3": {
+          "type": "nvarchar(100)",
+          "description": "Third Level Reporting HOD Name/Code"
+        },
+        "App_Mispunch": {
+          "type": "nvarchar(50)",
+          "description": "Mispunch Approval Authority"
+        },
+        "App_Leave": {
+          "type": "nvarchar(50)",
+          "description": "Leave Approval Authority"
+        },
+        "App_Attendance": {
+          "type": "nvarchar(50)",
+          "description": "Attendance Approval Authority"
+        },
+        "InBudget": {
+          "type": "bit",
+          "description": "Hired in Annual Headcount Budget (1=Yes, 0=No)"
+        },
+        "Induction_Done": {
+          "type": "bit",
+          "description": "HR Induction Completed (1=Yes, 0=No)"
+        },
+        "ExitInterview_Done": {
+          "type": "nvarchar(50)",
+          "description": "Exit Interview Completed Status"
+        },
+        "Sal_Region": {
+          "type": "smallint",
+          "description": "Salary Region Code"
+        },
+        "Tocken_Id": {
+          "type": "nvarchar(255)",
+          "description": "Mobile App Device Push Token"
+        },
+        "Interview_Date": {
+          "type": "date",
+          "description": "Job Interview Date"
+        },
+        "LWFNO": {
+          "type": "int",
+          "description": "LWF Registration Number"
+        },
+        "Emp_Ac_Name": {
+          "type": "nvarchar(100)",
+          "description": "Account Holder Name as per Bank Records"
+        },
+        "PF_Date": {
+          "type": "date",
+          "description": "PF Enrollment Date"
+        },
+        "ESI_Date": {
+          "type": "date",
+          "description": "ESI Enrollment Date"
+        },
+        "PASSPORT_EXPDATE": {
+          "type": "date",
+          "description": "Passport Expiration Date"
+        },
+        "Punch_Type": {
+          "type": "int",
+          "description": "Punch Mode (1=Biometric Machine, 2=Mobile App, 3=Both)"
+        },
+        "PAY_CODE": {
+          "type": "nvarchar(50)",
+          "description": "Payroll Grade / Pay Code"
+        },
+        "Sal_Hold": {
+          "type": "int",
+          "description": "Salary Hold Flag (1=Hold, 0=Release)"
+        },
+        "Relaxation_Type": {
+          "type": "int",
+          "description": "Shift Grace Time Relaxation Type"
+        },
+        "ShiftIn_Relaxation": {
+          "type": "money",
+          "description": "Morning In-Time Grace Relaxation (minutes)"
+        },
+        "ShiftOut_Relaxation": {
+          "type": "money",
+          "description": "Evening Out-Time Grace Relaxation (minutes)"
+        },
+        "Cumulative_Relaxation": {
+          "type": "money",
+          "description": "Monthly Cumulative Relaxation Allowed (minutes)"
+        },
+        "Spl_Rem": {
+          "type": "nvarchar(255)",
+          "description": "Special Management Remarks"
+        },
+        "Acnt_Loc": {
+          "type": "int",
+          "description": "Accounting Location Code"
+        },
+        "UAN_No": {
+          "type": "nvarchar(50)",
+          "description": "Universal Account Number (UAN) for EPFO"
+        },
+        "EmpType": {
+          "type": "int",
+          "description": "Numeric Employee Classification"
+        },
+        "FCM_TockenId": {
+          "type": "varchar(255)",
+          "description": "Firebase Cloud Messaging Push Token"
+        },
+        "TCS_Rate": {
+          "type": "int",
+          "description": "Tax Collected at Source Rate"
+        },
+        "MSPN_Id": {
+          "type": "nvarchar(50)",
+          "description": "MSPIN Auto ID"
+        },
+        "Android_ID": {
+          "type": "nvarchar(100)",
+          "description": "Registered Android Hardware ID"
+        },
+        "multi_loc": {
+          "type": "nvarchar(50)",
+          "description": "Multi-Location Access Allowed Flag"
+        },
+        "Ledger_Code": {
+          "type": "int",
+          "description": "Financial Ledger Account Code"
+        },
+        "IsMSPN": {
+          "type": "int",
+          "description": "Is MSPIN Certified (1=Yes, 0=No)"
+        },
+        "MSPN_DTL": {
+          "type": "nvarchar(255)",
+          "description": "MSPIN Certification Details"
+        },
+        "ESI_DEDUCTION": {
+          "type": "int",
+          "description": "Deduct ESI Flag (1=Yes, 0=No)"
+        },
+        "PF_DEDUCTION": {
+          "type": "int",
+          "description": "Deduct PF Flag (1=Yes, 0=No)"
+        },
+        "pro_tax": {
+          "type": "int",
+          "description": "Professional Tax Applicable Flag"
+        },
+        "Token": {
+          "type": "nvarchar(255)",
+          "description": "API Auth Token"
+        },
+        "Is_Profile_Filled": {
+          "type": "int",
+          "description": "Employee Self-Service Profile Completed (1=Yes, 0=No)"
+        },
+        "driving_licence": {
+          "type": "nvarchar(50)",
+          "description": "Driving License Number"
+        },
+        "columndoc_type": {
+          "type": "nvarchar(50)",
+          "description": "Mandatory Document Type"
+        },
+        "mPunch": {
+          "type": "nvarchar(20)",
+          "description": "Mobile App Punch In/Out Permission"
+        },
+        "mApprove": {
+          "type": "nvarchar(20)",
+          "description": "Mobile App Approval Authority"
+        },
+        "mMispunch": {
+          "type": "nvarchar(20)",
+          "description": "Mobile App Mispunch Apply Permission"
+        },
+        "mLeave": {
+          "type": "nvarchar(20)",
+          "description": "Mobile App Leave Apply Permission"
+        },
+        "mCalender": {
+          "type": "nvarchar(20)",
+          "description": "Mobile App Holiday Calendar Permission"
+        },
+        "mDeviceLog": {
+          "type": "nvarchar(20)",
+          "description": "Mobile App Device Log Access"
+        },
+        "mAttendanceLog": {
+          "type": "nvarchar(20)",
+          "description": "Mobile App Attendance History Access"
+        },
+        "mLocationLog": {
+          "type": "nvarchar(20)",
+          "description": "Mobile App GPS Location Tracking Access"
+        },
+        "mToDoList": {
+          "type": "nvarchar(20)",
+          "description": "Mobile App Task ToDo List Access"
+        },
+        "mSuggestions": {
+          "type": "nvarchar(20)",
+          "description": "Mobile App Feedback Suggestions Access"
+        },
+        "mUpdateIMEI": {
+          "type": "nvarchar(20)",
+          "description": "Permission to update device IMEI"
+        },
+        "mTrackingReport": {
+          "type": "nvarchar(20)",
+          "description": "Live GPS Field Tracking Report Permission"
+        },
+        "mLiveLocation": {
+          "type": "nvarchar(20)",
+          "description": "Real-time Live Location Sharing"
+        },
+        "mAssetScan": {
+          "type": "nvarchar(20)",
+          "description": "Mobile App QR Asset Scanner Permission"
+        },
+        "mGeoFenceSetting": {
+          "type": "nvarchar(20)",
+          "description": "Geo-fence Location Punch Enforcement"
+        },
+        "mUserGeoLocation": {
+          "type": "varchar(255)",
+          "description": "Registered Office Geo-coordinates (Lat,Long,Radius)"
+        },
+        "IsNightShift": {
+          "type": "int",
+          "description": "Night Shift Eligible Flag (1=Yes, 0=No)"
+        },
+        "UTD": {
+          "type": "int",
+          "description": "Unique Transaction Record ID"
+        },
+        "CATEGORY": {
+          "type": "int",
+          "description": "Employee Category Code (Misc_Mst link)"
+        },
+        "CLUSTER": {
+          "type": "int",
+          "description": "Showroom / Dealership Cluster ID"
+        },
+        "CHANNEL": {
+          "type": "int",
+          "description": "Maruti Dealership Channel (Arena, Nexa, Commercial, TrueValue)"
+        },
+        "COSTCENTRE": {
+          "type": "int",
+          "description": "Financial Accounting Cost Centre Code"
+        },
+        "PAN_CARD_VER": {
+          "type": "bit",
+          "description": "PAN Card API Verified Flag (1=Verified, 0=Pending/Failed)"
+        },
+        "AADHAR_CARD_VER": {
+          "type": "bit",
+          "description": "Aadhaar Card API Verified Flag (1=Verified, 0=Pending/Failed)"
+        },
+        "DRIVING_VER": {
+          "type": "bit",
+          "description": "Driving License API Verified Flag (1=Verified, 0=Pending/Failed)"
+        },
+        "PASSPORT_VER": {
+          "type": "bit",
+          "description": "Passport API Verified Flag (1=Verified, 0=Pending/Failed)"
+        },
+        "RESIGNATION_SUBMISSION_DATE": {
+          "type": "date",
+          "description": "Date employee submitted resignation letter"
+        },
+        "REASON_FOR_RESIGNATION": {
+          "type": "nvarchar(255)",
+          "description": "Reason stated for resignation"
+        },
+        "TEN_LEAVE_DATE": {
+          "type": "date",
+          "description": "Tentative Leaving Date"
+        },
+        "SEPERATIONREMARKS": {
+          "type": "nvarchar(255)",
+          "description": "HR Separation Remarks"
+        },
+        "SEPARATION_MODE": {
+          "type": "nvarchar(50)",
+          "description": "Separation Mode (Resignation, Termination, Retirement, Absconding)"
+        },
+        "DATE_OF_SETTLEMENT": {
+          "type": "date",
+          "description": "Full & Final (F&F) Settlement Date"
+        },
+        "INTERVIEWREMAKS": {
+          "type": "nvarchar(255)",
+          "description": "Exit Interview Remarks"
+        },
+        "DATE_OF_EXIT_INTERVIEW": {
+          "type": "date",
+          "description": "Date of Exit Interview conducted"
+        },
+        "EXP_IN_YEAR": {
+          "type": "nvarchar(50)",
+          "description": "Total Industry Experience in Years"
+        },
+        "BONUS": {
+          "type": "varchar(50)",
+          "description": "Bonus Eligibility Type"
+        },
+        "Dlv_Type": {
+          "type": "varchar(50)",
+          "description": "Delivery Type Code"
+        },
+        "DRIVINGLIC_EXPDATE": {
+          "type": "date",
+          "description": "Driving License Expiry Date"
+        },
+        "LIN_NO": {
+          "type": "varchar(50)",
+          "description": "Labour Identification Number (LIN)"
+        },
+        "disable_whats_new": {
+          "type": "int",
+          "description": "Disable app whats new banner"
+        },
+        "MOBILE_RIGHTS": {
+          "type": "money",
+          "description": "Mobile Reimbursement Allowance"
+        },
+        "Confirmation_Date": {
+          "type": "smalldatetime",
+          "description": "Job Confirmation Date post probation"
+        },
+        "Marital_Status": {
+          "type": "int",
+          "description": "Marital Status Code"
+        },
+        "Confirmed_By": {
+          "type": "varchar(50)",
+          "description": "Authority who confirmed employment"
+        },
+        "CDIST": {
+          "type": "smallint",
+          "description": "Current District Code"
+        },
+        "PDIST": {
+          "type": "smallint",
+          "description": "Permanent District Code"
+        },
+        "LASTWOR_DATE2": {
+          "type": "date",
+          "description": "Secondary Relieving Date Record"
+        },
+        "DOJ2": {
+          "type": "date",
+          "description": "Re-joining Date / Transfer Date"
+        },
+        "LastSalary": {
+          "type": "money",
+          "description": "Last Drawn Monthly Salary Amount"
+        },
+        "Resign_Date": {
+          "type": "date",
+          "description": "Resignation Date"
+        },
+        "ExitInt_Date": {
+          "type": "date",
+          "description": "Exit Interview Date"
+        },
+        "DD_CLUB": {
+          "type": "nvarchar(50)",
+          "description": "Maruti Dealership Directors Club / Award Club"
+        },
+        "Apprentice_Date_From": {
+          "type": "date",
+          "description": "Apprenticeship Start Date"
+        },
+        "Apprentice_Date_To": {
+          "type": "date",
+          "description": "Apprenticeship End Date"
+        },
+        "Inserted_By": {
+          "type": "varchar(50)",
+          "description": "System user who inserted the employee record"
+        },
+        "GEOOFFENCELOC": {
+          "type": "nvarchar(255)",
+          "description": "Geofence Allowed Location Coordinates"
+        },
+        "CONTRACT_NUMBER": {
+          "type": "varchar(50)",
+          "description": "Employment Contract Agreement Number"
+        },
+        "RESIGNED_STATUS": {
+          "type": "nvarchar(50)",
+          "description": "Resigned Status Description"
+        },
+        "SEPRATION_CATE": {
+          "type": "nvarchar(50)",
+          "description": "Separation Category"
+        },
+        "FACE_EMBEDDING": {
+          "type": "nvarchar(max)",
+          "description": "Facial recognition 512-d AI biometric embedding"
+        },
+        "Usr_Password": {
+          "type": "varchar(255)",
+          "description": "Encrypted Portal Password"
+        },
+        "Usr_Role_Id": {
+          "type": "int",
+          "description": "User System Role ID"
+        },
+        "Source_Code": {
+          "type": "varchar(50)",
+          "description": "Hiring Source Code"
+        },
+        "Policy_Type": {
+          "type": "varchar(50)",
+          "description": "Applicable HR Policy Type"
+        }
+      },
+      "foreignKeys": [
+        {
+          "column": "BANKACCOUNTNO",
+          "referencesTable": "Account_No_Api",
+          "referencesColumn": "account_number"
+        },
+        {
+          "column": "EMPCODE",
+          "referencesTable": "emp_varify",
+          "referencesColumn": "EMPCODE"
+        },
+        {
+          "column": "EMPCODE",
+          "referencesTable": "attendancetable",
+          "referencesColumn": "Emp_Code"
+        },
+        {
+          "column": "EMPCODE",
+          "referencesTable": "SALARYFILE",
+          "referencesColumn": "Emp_Code"
+        },
+        {
+          "column": "EMPCODE",
+          "referencesTable": "Asset_Issue",
+          "referencesColumn": "Emp_Code"
+        },
+        {
+          "column": "EMPCODE",
+          "referencesTable": "Approval_Matrix",
+          "referencesColumn": "empcode"
+        }
+      ]
+    },
+    "attendancetable": {
+      "tableName": "attendancetable",
+      "displayName": "Daily Employee Attendance & Shift Punch Register",
+      "module": "ATTENDANCE",
+      "primaryKey": [
+        "UTD"
+      ],
+      "description": "Core daily attendance and shift punch transaction table recording day-by-day employee attendance status (Present, Absent, Weekly Off, Holiday, Leave Without Pay, Paid Leaves), biometric/manual in-out punches, shift timings, overtime, and approval workflows.",
+      "queryRules": [
+        "CRITICAL: ALWAYS use COUNT(DISTINCT Emp_Code) when calculating total present, absent, weekly off, or working employees count. NEVER use COUNT(*) because single employees can have multiple punch logs/records for the same date.",
+        "CRITICAL: ALWAYS use SELECT DISTINCT A.Emp_Code, E.EMPNAME ... or GROUP BY A.Emp_Code, E.EMPFIRSTNAME, E.EMPLASTNAME when listing employees to prevent duplicate employee rows.",
+        "Presence Filter: For Present employees ('present', 'aaye the', 'duty', 'hazir'), filter by UPPER(flag) = 'P'.",
+        "Absence & Non-Working Filter: Pure Absent is UPPER(flag) = 'A'. Combined Non-Working (Absent + Weekly Off) is (UPPER(flag) = 'A' OR UPPER(flag) = 'WO'). When answering absent questions, always report both Pure Absent (flag='A') and Total Not Working (flag='A' OR flag='WO') with exact breakdown.",
+        "Weekly Off Filter: For Weekly Off / Weakly Off ('weekly off', 'weakly off', 'week off', 'weak off', 'weekoff', 'sunday', 'itwar'), filter by UPPER(flag) = 'WO'.",
+        "Holiday Filter: For Holidays ('holiday', 'tyohar', 'festival'), filter by (UPPER(flag) = 'H' OR UPPER(status) = 'H').",
+        "Half Day Filter: For Half Day ('half day', 'halfday', 'aadha din', 'HD'), filter by (UPPER(flag) = 'HD' OR UPPER(status) = 'HD').",
+        "Leave Filter: For Leaves ('leave', 'CL', 'SL', 'PL', 'LWP', 'EL', 'ML'), filter by (UPPER(flag) IN ('CL', 'SL', 'PL', 'LWP', 'EL', 'ML') OR UPPER(status) IN ('CL', 'SL', 'PL', 'LWP', 'EL', 'ML')).",
+        "Filter by specific date using CONVERT(date, dateoffice) = 'YYYY-MM-DD' or CAST(dateoffice AS DATE) = 'YYYY-MM-DD' (e.g. CONVERT(date, dateoffice) = '2025-10-21').",
+        "Filter by date range using dateoffice BETWEEN 'YYYY-MM-DD' AND 'YYYY-MM-DD' or MONTH(dateoffice) = @month AND YEAR(dateoffice) = @year.",
+        "Join with EMPLOYEEMASTER using attendancetable.Emp_Code = EMPLOYEEMASTER.EMPCODE (or attendancetable.empcode = EMPLOYEEMASTER.EMPCODE).",
+        "Always filter by Export_Type = @compcode (Company ID / Multi-tenant isolation).",
+        "Punch In/Out Columns: in1 (First In Time), out1 (First Out Time), in2 (Second In Time), out2 (Second Out Time), in1mannual/out1mannual (Manual punches).",
+        "Working & Overtime Hours: hoursworked (Total Worked Hours), exclunchhours (Worked Hours Excl. Lunch), otduration (Overtime Duration), otamount (Overtime Pay Amount), totallosshrs (Total Lost Hours).",
+        "Punctuality Tracking: latearrival (Late Arrival Duration), earlydeparture (Early Departure Duration), earlyarrival (Early Arrival), lunchearlydeparture, lunchlatearrival."
+      ],
+      "columns": {
+        "UTD": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary Unique Identity Key"
+        },
+        "Emp_Code": {
+          "type": "varchar(100)",
+          "nullable": false,
+          "description": "Employee Code / ID (Foreign Key linking to EMPLOYEEMASTER.EMPCODE)"
+        },
+        "dateoffice": {
+          "type": "datetime",
+          "nullable": false,
+          "description": "Attendance Date (e.g. '2025-10-21 00:00:00.000')"
+        },
+        "flag": {
+          "type": "varchar(10)",
+          "nullable": true,
+          "description": "Daily Attendance Flag: 'P'=Present, 'A'=Pure Absent, 'WO'=Weekly Off / Weakly Off, 'A'+'WO'=Total Not Working, 'H'=Holiday, 'HD'=Half Day, 'CL'/'SL'/'PL'/'LWP'=Leaves"
+        },
+        "status": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Detailed Attendance Status Code: 'P'=Present, 'A'=Absent, 'WO'=Weekly Off, 'H'=Holiday, 'LWP'=Leave Without Pay, 'CL'=Casual Leave, 'SL'=Sick Leave, 'PL'=Privilege Leave, 'OD'=On Duty, 'CO'=Comp Off, 'HD'=Half Day"
+        },
+        "presentvalue": {
+          "type": "decimal(4,2)",
+          "nullable": true,
+          "description": "Present Day Value (1.0 = Full Day Present, 0.5 = Half Day Present, 0 = Absent)"
+        },
+        "absentvalue": {
+          "type": "decimal(4,2)",
+          "nullable": true,
+          "description": "Absent Day Value (1.0 = Full Day Absent, 0.5 = Half Day Absent, 0 = Present)"
+        },
+        "holiday_value": {
+          "type": "decimal(4,2)",
+          "nullable": true,
+          "description": "Holiday Value (1.0 = Holiday, 0 = Non-Holiday)"
+        },
+        "wo_value": {
+          "type": "decimal(4,2)",
+          "nullable": true,
+          "description": "Weekly Off Value (1.0 = Weekly Off, 0 = Working Day)"
+        },
+        "leavevalue": {
+          "type": "decimal(4,2)",
+          "nullable": true,
+          "description": "Approved Leave Value (1.0 = Full Day Leave, 0.5 = Half Day Leave)"
+        },
+        "in1": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "First In-Punch Timestamp (Shift Start Check-In)"
+        },
+        "out1": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "First Out-Punch Timestamp (Lunch/Break or Check-Out 1)"
+        },
+        "in2": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Second In-Punch Timestamp (Post-Lunch Check-In 2)"
+        },
+        "out2": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Second Out-Punch Timestamp (Shift End Check-Out)"
+        },
+        "in1mannual": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Manual In-Punch 1 adjusted by HR/Manager"
+        },
+        "out1mannual": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Manual Out-Punch 1 adjusted by HR/Manager"
+        },
+        "in2mannual": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Manual In-Punch 2 adjusted by HR/Manager"
+        },
+        "out2mannual": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Manual Out-Punch 2 adjusted by HR/Manager"
+        },
+        "shiftstarttime": {
+          "type": "varchar(20)",
+          "nullable": true,
+          "description": "Scheduled Shift Start Time (e.g. '09:30:00')"
+        },
+        "shiftendtime": {
+          "type": "varchar(20)",
+          "nullable": true,
+          "description": "Scheduled Shift End Time (e.g. '18:30:00')"
+        },
+        "lunchstarttime": {
+          "type": "varchar(20)",
+          "nullable": true,
+          "description": "Scheduled Lunch Start Time (e.g. '13:00:00')"
+        },
+        "lunchendtime": {
+          "type": "varchar(20)",
+          "nullable": true,
+          "description": "Scheduled Lunch End Time (e.g. '13:30:00')"
+        },
+        "shift": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Assigned Shift Name or Code (e.g. 'General', 'Morning', 'Night')"
+        },
+        "shiftattended": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Shift Actually Attended by Employee"
+        },
+        "hoursworked": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "Total Working Hours Spent in Office / Duty"
+        },
+        "exclunchhours": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "Net Working Hours excluding lunch break"
+        },
+        "otduration": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "Approved Overtime Duration in Hours"
+        },
+        "osduration": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "Out Station / Special Assignment Duration in Hours"
+        },
+        "otamount": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Calculated Overtime Payout Amount"
+        },
+        "earlyarrival": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "Early Arrival Duration in Minutes/Hours"
+        },
+        "earlydeparture": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "Early Departure Duration in Minutes/Hours"
+        },
+        "latearrival": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "Late Arrival Duration in Minutes/Hours"
+        },
+        "lunchearlydeparture": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "Early Departure for Lunch Duration"
+        },
+        "lunchlatearrival": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "Late Arrival from Lunch Duration"
+        },
+        "totallosshrs": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "Total Loss of Hours (Late + Early Departure)"
+        },
+        "leavetype": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Applied Leave Type (CL, SL, PL, LWP, CO, etc.)"
+        },
+        "leavecode": {
+          "type": "int",
+          "nullable": true,
+          "description": "Leave Type Master Code Identifier"
+        },
+        "leaveamount": {
+          "type": "decimal(6,2)",
+          "nullable": true,
+          "description": "Approved Leave Unit / Days Count"
+        },
+        "leaveaprdate": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Leave Approval Date"
+        },
+        "voucher_no": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Leave / Gatepass Voucher Reference Number"
+        },
+        "firsthalfleavecode": {
+          "type": "int",
+          "nullable": true,
+          "description": "First Half Leave Master Code"
+        },
+        "secondhalfleavecode": {
+          "type": "int",
+          "nullable": true,
+          "description": "Second Half Leave Master Code"
+        },
+        "leavetype1": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "First Half Leave Type Name"
+        },
+        "leavetype2": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Second Half Leave Type Name"
+        },
+        "leaveamount1": {
+          "type": "decimal(4,2)",
+          "nullable": true,
+          "description": "First Half Leave Amount / Value (e.g. 0.5)"
+        },
+        "leaveamount2": {
+          "type": "decimal(4,2)",
+          "nullable": true,
+          "description": "Second Half Leave Amount / Value (e.g. 0.5)"
+        },
+        "tlflag": {
+          "type": "varchar(10)",
+          "nullable": true,
+          "description": "Team Leader / Supervisor Attendance Approval Flag"
+        },
+        "rescd": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Reason Code / Rest Code"
+        },
+        "media": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Punch Source Media (BIOMETRIC, MOBILE_APP, MANUAL, WEB)"
+        },
+        "reason": {
+          "type": "nvarchar(255)",
+          "nullable": true,
+          "description": "Employee Provided Reason for Late / Early / Missed Punch"
+        },
+        "outworkduration": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "On-Duty / Outwork Duration in Hours"
+        },
+        "vearlydeparture": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "Verified Early Departure Hours"
+        },
+        "vlatearrival": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "Verified Late Arrival Hours"
+        },
+        "vlunchearlydeparture": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "Verified Lunch Early Departure Hours"
+        },
+        "vlunchlatearrival": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "Verified Lunch Late Arrival Hours"
+        },
+        "vtotallosshrs": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "Verified Total Loss of Hours"
+        },
+        "activityflag": {
+          "type": "varchar(20)",
+          "nullable": true,
+          "description": "Daily Activity Status Flag"
+        },
+        "votiduration": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "Verified Overtime Duration"
+        },
+        "votamount": {
+          "type": "decimal(12,2)",
+          "nullable": true,
+          "description": "Verified Overtime Amount"
+        },
+        "approvalid": {
+          "type": "int",
+          "nullable": true,
+          "description": "Approval Workflow Unique ID"
+        },
+        "approved": {
+          "type": "int",
+          "nullable": true,
+          "description": "Approval Status (1=Approved, 0=Pending, 2=Rejected)"
+        },
+        "approvedtime": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Approval Timestamp"
+        },
+        "isapproved": {
+          "type": "bit",
+          "nullable": true,
+          "description": "Is Approved Boolean Flag (1/0)"
+        },
+        "isrejected": {
+          "type": "bit",
+          "nullable": true,
+          "description": "Is Rejected Boolean Flag (1/0)"
+        },
+        "approve": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Approval Status Description"
+        },
+        "intype": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "In-Punch Type (QR, BIO, FACE, MANUAL)"
+        },
+        "gatepass": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Gate Pass Reference Number"
+        },
+        "Monthly_code": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Monthly Attendance Payroll Batch Code"
+        },
+        "IsManual": {
+          "type": "bit",
+          "nullable": true,
+          "description": "Manual Attendance Entry Flag (1=Manual, 0=Machine Biometric)"
+        },
+        "MAN_APPR": {
+          "type": "varchar(10)",
+          "nullable": true,
+          "description": "Manual Attendance Approval Status"
+        },
+        "repmunch_reason": {
+          "type": "nvarchar(255)",
+          "nullable": true,
+          "description": "Missed Punch / Repunch Explanation"
+        },
+        "Mn_intimeby": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "User ID who manually punched In Time"
+        },
+        "Mn_outby": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "User ID who manually punched Out Time"
+        },
+        "Shift_Overstay": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "Shift Overstay Duration in Hours"
+        },
+        "ND_Remark": {
+          "type": "nvarchar(255)",
+          "nullable": true,
+          "description": "Night Duty / Shift Remarks"
+        },
+        "Unseasonal": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Unseasonal Shift / Off Flag"
+        },
+        "SystemInout": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "System Computed In/Out Status"
+        },
+        "Reject_By": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "User ID who rejected attendance / mispunch"
+        },
+        "Computer_name": {
+          "type": "varchar(100)",
+          "nullable": true,
+          "description": "Client Computer Name where entry was posted"
+        },
+        "Man_Entry_Date": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Manual Entry Date & Time"
+        },
+        "CO_Value": {
+          "type": "decimal(4,2)",
+          "nullable": true,
+          "description": "Compensatory Off (Comp-Off) Earned / Credited"
+        },
+        "In_Latitude": {
+          "type": "decimal(12,8)",
+          "nullable": true,
+          "description": "GPS Latitude for Mobile In-Punch"
+        },
+        "Out_Latitude": {
+          "type": "decimal(12,8)",
+          "nullable": true,
+          "description": "GPS Latitude for Mobile Out-Punch"
+        },
+        "In_Longitude": {
+          "type": "decimal(12,8)",
+          "nullable": true,
+          "description": "GPS Longitude for Mobile In-Punch"
+        },
+        "Out_Longitude": {
+          "type": "decimal(12,8)",
+          "nullable": true,
+          "description": "GPS Longitude for Mobile Out-Punch"
+        },
+        "MAN_REJ": {
+          "type": "varchar(10)",
+          "nullable": true,
+          "description": "Manual Attendance Rejection Code"
+        },
+        "Man_Reasoncd": {
+          "type": "int",
+          "nullable": true,
+          "description": "Manual Entry Reason Code"
+        },
+        "App_In1": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Mobile App In-Punch Timestamp"
+        },
+        "App_Out1": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Mobile App Out-Punch Timestamp"
+        },
+        "NightShift": {
+          "type": "bit",
+          "nullable": true,
+          "description": "Night Shift Flag (1=Yes, 0=Day Shift)"
+        },
+        "SPL_REMARK": {
+          "type": "nvarchar(255)",
+          "nullable": true,
+          "description": "Special Attendance Remarks"
+        },
+        "Short_Leave": {
+          "type": "decimal(4,2)",
+          "nullable": true,
+          "description": "Short Leave Duration in Hours"
+        },
+        "In_Add": {
+          "type": "nvarchar(255)",
+          "nullable": true,
+          "description": "Geo-Address for Mobile In-Punch"
+        },
+        "Out_Add": {
+          "type": "nvarchar(255)",
+          "nullable": true,
+          "description": "Geo-Address for Mobile Out-Punch"
+        },
+        "In_Photo": {
+          "type": "nvarchar(500)",
+          "nullable": true,
+          "description": "Selfie Image URL/Path for Mobile In-Punch"
+        },
+        "Out_Photo": {
+          "type": "nvarchar(500)",
+          "nullable": true,
+          "description": "Selfie Image URL/Path for Mobile Out-Punch"
+        },
+        "Device_In1": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Biometric Device Serial Number for In-Punch"
+        },
+        "Device_Out1": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Biometric Device Serial Number for Out-Punch"
+        },
+        "Appr_1_Code": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Level 1 Approver Employee Code"
+        },
+        "Appr_1_Stat": {
+          "type": "varchar(10)",
+          "nullable": true,
+          "description": "Level 1 Approval Status (A=Approved, R=Rejected, P=Pending)"
+        },
+        "Appr_1_Rem": {
+          "type": "nvarchar(255)",
+          "nullable": true,
+          "description": "Level 1 Approver Remarks"
+        },
+        "Appr_1_Date": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Level 1 Approval Timestamp"
+        },
+        "Appr_2_Code": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Level 2 Approver Employee Code"
+        },
+        "Appr_2_Stat": {
+          "type": "varchar(10)",
+          "nullable": true,
+          "description": "Level 2 Approval Status"
+        },
+        "Appr_2_Rem": {
+          "type": "nvarchar(255)",
+          "nullable": true,
+          "description": "Level 2 Approver Remarks"
+        },
+        "Appr_2_Date": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Level 2 Approval Timestamp"
+        },
+        "Appr_3_Code": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Level 3 Approver Employee Code"
+        },
+        "Appr_3_Stat": {
+          "type": "varchar(10)",
+          "nullable": true,
+          "description": "Level 3 Approval Status"
+        },
+        "Appr_3_Rem": {
+          "type": "nvarchar(255)",
+          "nullable": true,
+          "description": "Level 3 Approver Remarks"
+        },
+        "Appr_3_Date": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Level 3 Approval Timestamp"
+        },
+        "MI_Type": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Missed Punch Type Identifier"
+        },
+        "RM_IN1": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Raw Machine In Punch Time"
+        },
+        "RM_OUT1": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Raw Machine Out Punch Time"
+        },
+        "rsp_in1": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Raw Sensor In Punch Time"
+        },
+        "rsp_out1": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Raw Sensor Out Punch Time"
+        },
+        "leave_applied_on": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Timestamp when leave was requested"
+        },
+        "Canc_Fin": {
+          "type": "varchar(10)",
+          "nullable": true,
+          "description": "Leave Cancellation Final Status"
+        },
+        "Canc_Date": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Leave Cancellation Request Date"
+        },
+        "Canc_Rem": {
+          "type": "nvarchar(255)",
+          "nullable": true,
+          "description": "Leave Cancellation Remarks"
+        },
+        "Canc_By": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "User ID who requested leave cancellation"
+        },
+        "Canc_1_Code": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Level 1 Cancellation Approver Code"
+        },
+        "Canc_1_Stat": {
+          "type": "varchar(10)",
+          "nullable": true,
+          "description": "Level 1 Cancellation Approval Status"
+        },
+        "Canc_1_Rem": {
+          "type": "nvarchar(255)",
+          "nullable": true,
+          "description": "Level 1 Cancellation Remarks"
+        },
+        "Canc_1_Date": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Level 1 Cancellation Approval Date"
+        },
+        "Canc_2_Code": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Level 2 Cancellation Approver Code"
+        },
+        "Canc_2_Stat": {
+          "type": "varchar(10)",
+          "nullable": true,
+          "description": "Level 2 Cancellation Approval Status"
+        },
+        "Canc_2_Rem": {
+          "type": "nvarchar(255)",
+          "nullable": true,
+          "description": "Level 2 Cancellation Remarks"
+        },
+        "Canc_2_Date": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Level 2 Cancellation Approval Date"
+        },
+        "Canc_3_Code": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Level 3 Cancellation Approver Code"
+        },
+        "Canc_3_Stat": {
+          "type": "varchar(10)",
+          "nullable": true,
+          "description": "Level 3 Cancellation Approval Status"
+        },
+        "Canc_3_Rem": {
+          "type": "nvarchar(255)",
+          "nullable": true,
+          "description": "Level 3 Cancellation Remarks"
+        },
+        "Canc_3_Date": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Level 3 Cancellation Approval Date"
+        },
+        "Mispunch_applied_on": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Missed punch regularization request date"
+        },
+        "Mispunch_out_applied_on": {
+          "type": "datetime",
+          "nullable": true,
+          "description": "Missed punch-out regularization request date"
+        },
+        "Export_Type": {
+          "type": "int",
+          "nullable": true,
+          "description": "Company Code / Multi-tenant Identifier (Comp_Code)"
+        }
+      }
+    },
+    "facemachinerawpunch": {
+      "tableName": "facemachinerawpunch",
+      "displayName": "AI Face Recognition Biometric Raw Punch Logs",
+      "module": "ATTENDANCE",
+      "primaryKey": [
+        "UTD"
+      ],
+      "description": "Real-time face recognition attendance logs captured from AI face biometric devices and mobile facial attendance terminals.",
+      "columns": {
+        "UTD": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique record ID"
+        },
+        "Emp_Code": {
+          "type": "varchar(100)",
+          "nullable": false,
+          "description": "Employee Code recognized (links to EMPLOYEEMASTER.EMPCODE)"
+        },
+        "Punch_Time": {
+          "type": "datetime",
+          "nullable": false,
+          "description": "Exact timestamp when face was recognized"
+        },
+        "Device_Serial": {
+          "type": "varchar(100)",
+          "nullable": true,
+          "description": "Face machine hardware serial number"
+        },
+        "Location_Code": {
+          "type": "int",
+          "nullable": true,
+          "description": "Branch / Location code where machine is deployed"
+        },
+        "Match_Score": {
+          "type": "decimal(5,2)",
+          "nullable": true,
+          "description": "Facial similarity confidence score percentage"
+        },
+        "Temperature": {
+          "type": "decimal(5,2)",
+          "nullable": true,
+          "description": "Body temperature reading if thermal scanner equipped"
+        },
+        "Mask_Detected": {
+          "type": "bit",
+          "nullable": true,
+          "description": "1 if face mask was detected, 0 if no mask"
+        },
+        "Export_Type": {
+          "type": "int",
+          "nullable": true,
+          "description": "Company code / Multi-tenant identifier"
+        }
+      }
+    },
+    "OT_EARN": {
+      "tableName": "OT_EARN",
+      "displayName": "Monthly Employee Overtime Earnings Register",
+      "module": "PAYROLL",
+      "primaryKey": [
+        "UTD"
+      ],
+      "description": "Calculated monthly overtime hours, OT wage rates, approved OT amounts, and adjustments linked with monthly payroll execution.",
+      "columns": {
+        "UTD": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique record ID"
+        },
+        "EMPCODE": {
+          "type": "varchar(100)",
+          "nullable": false,
+          "description": "Employee Code (links to EMPLOYEEMASTER.EMPCODE)"
+        },
+        "SAL_MONTH": {
+          "type": "int",
+          "nullable": false,
+          "description": "Salary Month (1-12)"
+        },
+        "SAL_YEAR": {
+          "type": "int",
+          "nullable": false,
+          "description": "Salary Year (e.g. 2026)"
+        },
+        "OT_HOURS": {
+          "type": "decimal(8,2)",
+          "nullable": true,
+          "description": "Total approved overtime hours worked"
+        },
+        "OT_RATE": {
+          "type": "decimal(10,2)",
+          "nullable": true,
+          "description": "Hourly overtime pay rate"
+        },
+        "OT_AMOUNT": {
+          "type": "decimal(18,2)",
+          "nullable": true,
+          "description": "Gross calculated overtime payout amount"
+        },
+        "APPROVED_BY": {
+          "type": "varchar(100)",
+          "nullable": true,
+          "description": "Manager who approved the overtime"
+        },
+        "STATUS": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Approval status (APPROVED, PENDING, REJECTED)"
+        },
+        "EXPORT_TYPE": {
+          "type": "int",
+          "nullable": true,
+          "description": "Company code / Multi-tenant identifier"
+        }
+      }
+    },
+    "PERFORMANCE_TARGET_DATA": {
+      "tableName": "PERFORMANCE_TARGET_DATA",
+      "displayName": "Sales & Service Target Achievement Register",
+      "module": "PERFORMANCE",
+      "primaryKey": [
+        "UTD"
+      ],
+      "description": "Monthly and quarterly target goals versus actual achievements for vehicle sales consultants, service advisors, and branch managers.",
+      "columns": {
+        "UTD": {
+          "type": "int",
+          "nullable": false,
+          "description": "Primary unique record ID"
+        },
+        "EMPCODE": {
+          "type": "varchar(100)",
+          "nullable": false,
+          "description": "Employee Code (links to EMPLOYEEMASTER.EMPCODE)"
+        },
+        "PERIOD_MONTH": {
+          "type": "int",
+          "nullable": false,
+          "description": "Target Month (1-12)"
+        },
+        "PERIOD_YEAR": {
+          "type": "int",
+          "nullable": false,
+          "description": "Target Year (e.g. 2026)"
+        },
+        "TARGET_TYPE": {
+          "type": "varchar(100)",
+          "nullable": true,
+          "description": "Target metric (CAR_SALES_UNITS, WORKSHOP_LABOUR, INSURANCE_RENEWALS, ACCESSORIES_VALUE)"
+        },
+        "TARGET_VALUE": {
+          "type": "decimal(18,2)",
+          "nullable": false,
+          "description": "Assigned target numeric quota"
+        },
+        "ACTUAL_VALUE": {
+          "type": "decimal(18,2)",
+          "nullable": true,
+          "description": "Actual achieved numeric performance"
+        },
+        "ACHIEVEMENT_PCT": {
+          "type": "decimal(6,2)",
+          "nullable": true,
+          "description": "Calculated achievement percentage ((Actual / Target) * 100)"
+        },
+        "INCENTIVE_SLAB_ELIGIBLE": {
+          "type": "varchar(50)",
+          "nullable": true,
+          "description": "Target slab tier qualified for incentive payout"
+        },
+        "EXPORT_TYPE": {
+          "type": "int",
+          "nullable": true,
+          "description": "Company code / Multi-tenant identifier"
+        }
+      }
+    }
+  }
+}

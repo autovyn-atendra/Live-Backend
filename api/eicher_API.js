@@ -14,7 +14,7 @@ router.post(
   eicherController.createEicherConfig
 );
 
-
+router.post("/runSchedulerByDateRange", eicherController.runSchedulerByDateRange);
 
 // ── Get All / Filter ────────────────────────────────────
 router.get(

@@ -2,12 +2,13 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const ExcelJS = require("exceljs");
+const { resolveRpaDir } = require("./rpaPaths");
 
 // Default local folder directories
-const DEFAULT_INPUT_DIR = path.resolve(process.env.RPA_INPUT_DIR || "D:\\ERP\\RPA\\input");
-const DEFAULT_PROCESSING_DIR = path.resolve(process.env.RPA_PROCESSING_DIR || "D:\\ERP\\RPA\\processing");
-const DEFAULT_PROCESSED_DIR = path.resolve(process.env.RPA_PROCESSED_DIR || "D:\\ERP\\RPA\\processed");
-const DEFAULT_FAILED_DIR = path.resolve(process.env.RPA_FAILED_DIR || "D:\\ERP\\RPA\\failed");
+const DEFAULT_INPUT_DIR = resolveRpaDir("RPA_INPUT_DIR", "input", "D:\\ERP\\RPA\\input");
+const DEFAULT_PROCESSING_DIR = resolveRpaDir("RPA_PROCESSING_DIR", "processing", "D:\\ERP\\RPA\\processing");
+const DEFAULT_PROCESSED_DIR = resolveRpaDir("RPA_PROCESSED_DIR", "processed", "D:\\ERP\\RPA\\processed");
+const DEFAULT_FAILED_DIR = resolveRpaDir("RPA_FAILED_DIR", "failed", "D:\\ERP\\RPA\\failed");
 
 const MAX_FILE_SIZE_BYTES = (parseInt(process.env.RPA_MAX_FILE_SIZE_MB, 10) || 25) * 1024 * 1024;
 
@@ -16,10 +17,11 @@ const MAX_FILE_SIZE_BYTES = (parseInt(process.env.RPA_MAX_FILE_SIZE_MB, 10) || 2
  */
 function getDirectories() {
     return {
-        inputDir: path.resolve(process.env.RPA_INPUT_DIR || DEFAULT_INPUT_DIR),
-        processingDir: path.resolve(process.env.RPA_PROCESSING_DIR || DEFAULT_PROCESSING_DIR),
-        processedDir: path.resolve(process.env.RPA_PROCESSED_DIR || DEFAULT_PROCESSED_DIR),
-        failedDir: path.resolve(process.env.RPA_FAILED_DIR || DEFAULT_FAILED_DIR),
+        // Wrong-OS values (e.g. D:\\... on Linux) fall back to <backend_live>/RPA/<name> with a warning
+        inputDir: resolveRpaDir("RPA_INPUT_DIR", "input", "D:\\ERP\\RPA\\input"),
+        processingDir: resolveRpaDir("RPA_PROCESSING_DIR", "processing", "D:\\ERP\\RPA\\processing"),
+        processedDir: resolveRpaDir("RPA_PROCESSED_DIR", "processed", "D:\\ERP\\RPA\\processed"),
+        failedDir: resolveRpaDir("RPA_FAILED_DIR", "failed", "D:\\ERP\\RPA\\failed"),
     };
 }
 

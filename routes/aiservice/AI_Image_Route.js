@@ -977,27 +977,56 @@ exports.imageVisionHealth = async () => {
 // AUTHENTICATION CONTEXT HELPER
 // =============================================================================
 
+let sanitizeText = (t) => t;
+try {
+  sanitizeText = require("../../utils/securityRedactor").sanitizeText;
+} catch (_) {
+  try {
+    sanitizeText = require("../utils/securityRedactor").sanitizeText;
+  } catch (_) {}
+}
+
 const extractUserContext = exports.extractUserContext = (req) => {
-  let user = req.user;
+  let user = req._jwtVerified ? req.user : null;
   if (!user) {
     const rawToken = req.headers?.authorization || req.headers?.token || req.headers?.["x-access-token"];
     if (rawToken) {
-      const token = String(rawToken).startsWith("Bearer ") ? String(rawToken).slice(7) : String(rawToken);
-      try {
-        user = jwt.verify(token, process.env.SECRET_KEY);
-      } catch (_) {
+      const token = String(rawToken).replace(/^Bearer\s+/i, "").trim();
+      const secret = process.env.SECRET_KEY || process.env.JWT_ACCESS_SECRET;
+      if (secret && token) {
         try {
-          user = jwt.decode(token);
-        } catch (_) { }
+          user = jwt.verify(token, secret);
+        } catch (_) {
+          user = null;
+        }
       }
     }
   }
 
+  if (!user || typeof user !== "object") {
+    return { authenticated: false, tenantMismatch: false, userId: null, employeeCode: null, role: "ANONYMOUS", compcode: null };
+  }
+
+  const jwtCompRaw = user?.Comp_Code ?? user?.compcode ?? user?.CompCode ?? null;
+  const jwtCompcode = jwtCompRaw ? String(jwtCompRaw).trim().toUpperCase() : null;
+  const suppliedHints = [
+    req.headers?.compcode,
+    req.headers?.["x-comp-code"],
+    req.body?.compcode,
+    req.query?.compcode,
+  ]
+    .map((v) => String(v || "").trim().toUpperCase())
+    .filter(Boolean);
+
+  const tenantMismatch = !jwtCompcode || suppliedHints.some((hint) => hint !== jwtCompcode);
+
   return {
-    userId: user?.SRNO ?? user?.userId ?? user?.User_Id ?? null,
+    authenticated: true,
+    tenantMismatch,
+    userId: user?.User_Code ?? user?.SRNO ?? user?.userId ?? user?.User_Id ?? null,
     employeeCode: user?.EMPCODE ?? user?.EmpCode ?? user?.empCode ?? null,
-    role: user?.role || user?.appRole || "USER",
-    compcode: user?.compcode || req.headers?.compcode || req.headers?.["x-comp-code"] || null,
+    role: String(user?.role || user?.appRole || "USER").trim().toUpperCase(),
+    compcode: jwtCompcode,
   };
 };
 
@@ -1010,6 +1039,13 @@ const extractUserContext = exports.extractUserContext = (req) => {
  */
 exports.imageVisionHealthHandler = async (req, res) => {
   try {
+    const userContext = extractUserContext(req);
+    if (!userContext.authenticated) {
+      return res.status(401).json({ success: false, message: "Authentication required" });
+    }
+    if (userContext.tenantMismatch) {
+      return res.status(403).json({ success: false, message: "Cross-tenant access denied" });
+    }
     const health = await exports.imageVisionHealth();
     return res.status(200).json({
       success: true,
@@ -1017,10 +1053,10 @@ exports.imageVisionHealthHandler = async (req, res) => {
       data: health,
     });
   } catch (err) {
+    console.error("[AI_Image_Route] Health Error:", sanitizeText(err?.message || "Health check failed"));
     return res.status(500).json({
       success: false,
-      message: "AI Vision Engine check failed",
-      error: err.message,
+      message: "Internal Server Error",
     });
   }
 };
@@ -1030,6 +1066,14 @@ exports.imageVisionHealthHandler = async (req, res) => {
  */
 exports.extractOdometerHandler = async (req, res) => {
   try {
+    const userContext = extractUserContext(req);
+    if (!userContext.authenticated) {
+      return res.status(401).json({ success: false, message: "Authentication required" });
+    }
+    if (userContext.tenantMismatch) {
+      return res.status(403).json({ success: false, message: "Cross-tenant access denied" });
+    }
+
     const file = req.file;
     if (!file) {
       return res.status(400).json({
@@ -1039,7 +1083,6 @@ exports.extractOdometerHandler = async (req, res) => {
       });
     }
 
-    const userContext = extractUserContext(req);
     const previousOdometer = req.body?.previousOdometer ?? req.body?.previousKm ?? null;
 
     const result = await exports.extractOdometerReading({
@@ -1051,7 +1094,7 @@ exports.extractOdometerHandler = async (req, res) => {
     const statusCode = result.success ? 200 : (result.status === "INVALID_INPUT" ? 400 : 200);
     return res.status(statusCode).json(result);
   } catch (err) {
-    console.error("[AI_Image_Route] Handler Error:", err);
+    console.error("[AI_Image_Route] Handler Error:", sanitizeText(err?.message || "Image analysis error"));
     return res.status(500).json({
       success: false,
       status: "INTERNAL_ERROR",

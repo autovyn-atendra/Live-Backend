@@ -279,9 +279,9 @@ async function claimNextJob(workerId = "worker-default", lockTimeoutSeconds = 60
     const sequelize = await getSequelize(compCode);
     await ensureTablesExist(compCode);
 
-    // Prevent Linux workers from claiming Windows Desktop (RemoteApp) automation jobs
-    const isLinux = os.platform() !== "win32";
-    const platformFilter = isLinux ? "AND (Job_Type IS NULL OR Job_Type != 'VYNFINANCE_DESKTOP')" : "";
+    // Desktop (RemoteApp) jobs are claimed only by a machine whose desktop driver is windows or linux (RPA_DESKTOP_DRIVER)
+    const desktopOff = require("./desktopDriver").getDesktopDriver() === "off";
+    const platformFilter = desktopOff ? "AND (Job_Type IS NULL OR Job_Type != 'VYNFINANCE_DESKTOP')" : "";
 
     const sql = `
         WITH NextJob AS (
@@ -361,7 +361,7 @@ async function recoverStaleJobs(staleMinutes = 10, compCode = DEFAULT_COMP_CODE)
 /**
  * Acquire exclusive lock for desktop automation (prevents multiple RDP tasks on the same screen)
  */
-async function acquireDesktopLock(lockName = "AUTOVYN_DESKTOP_RPA", workerId = "default", ttlSeconds = 600, compCode = DEFAULT_COMP_CODE) {
+async function acquireDesktopLock(lockName = "AUTOVYN_DESKTOP_RPA", workerId = "default", ttlSeconds = 1200, compCode = DEFAULT_COMP_CODE) {
     await ensureRpaConfigTable(compCode);
     const sequelize = await getSequelize(compCode);
     const lockKey = `LOCK_${lockName}`;
@@ -740,12 +740,67 @@ async function deleteDealerMailbox(connectionId, compCode = DEFAULT_COMP_CODE) {
     await sequelize.query(sql, { replacements: { connectionId, compCode } });
 }
 
+const _ensuredVynfinanceTable = new Set();
+
+const EMAIL_PROCESS_CATALOG = [
+    {
+        id: "ICM_DELV_DATE",
+        label: "ICM Register (Delv.Date)",
+        shortLabel: "Delv.Date",
+        description: "Multi-Location (Ctrl+M) -> Module Integration -> Pre-Sales -> ICM Register -> Delv.Date -> E-Mail",
+        color: "#2563EB",
+    },
+    {
+        id: "ICM_BND",
+        label: "Cost-Sheet ICM (BND)",
+        shortLabel: "BND",
+        description: "Right Sidebar -> Cost-Sheet (ICM) -> ICM Register -> BND -> E-Mail",
+        color: "#7C3AED",
+    },
+];
+
+function normalizeEmailProcesses(raw, fallback = null) {
+    if (raw === undefined || raw === null) return fallback;
+    let arr = [];
+    if (Array.isArray(raw)) {
+        arr = raw;
+    } else if (typeof raw === "string") {
+        const s = raw.trim();
+        if (!s) return [];
+        if (s.startsWith("[")) {
+            try {
+                const parsed = JSON.parse(s);
+                if (Array.isArray(parsed)) arr = parsed;
+            } catch (_) {
+                arr = s.split(",");
+            }
+        } else {
+            arr = s.split(",");
+        }
+    }
+    const clean = [];
+    for (const item of arr) {
+        const k = String(item || "").trim().toUpperCase();
+        if (k && !clean.includes(k)) clean.push(k);
+    }
+    return clean;
+}
+
+function hydrateServerRow(row) {
+    if (!row) return row;
+    return {
+        ...row,
+        email_processes: normalizeEmailProcesses(row.email_processes, []),
+    };
+}
+
 /**
  * Ensure RPA_Vynfinance_Servers table exists in target database
  */
 async function ensureVynfinanceServersTable(compCode = DEFAULT_COMP_CODE) {
+    if (_ensuredVynfinanceTable.has(compCode)) return true;
     const sequelize = await getSequelize(compCode);
-    const sql = `
+    const sqlCreateAndAlter = `
         IF NOT EXISTS (SELECT * FROM sys.tables WHERE name = 'RPA_Vynfinance_Servers' AND type = 'U')
         BEGIN
             CREATE TABLE dbo.RPA_Vynfinance_Servers (
@@ -760,7 +815,11 @@ async function ensureVynfinanceServersTable(compCode = DEFAULT_COMP_CODE) {
                 submit_action NVARCHAR(20) NULL,
                 date_range_mode NVARCHAR(30) NULL,
                 execution_order INT NULL,
-                is_active BIT NULL,
+                is_active BIT NULL DEFAULT 1,
+                is_dms_active BIT NULL DEFAULT 0,
+                is_email_active BIT NULL DEFAULT 1,
+                is_merge_active BIT NULL DEFAULT 0,
+                email_processes NVARCHAR(MAX) NULL,
                 last_run_at DATETIME2 NULL,
                 last_run_status NVARCHAR(50) NULL,
                 last_error_log NVARCHAR(MAX) NULL,
@@ -771,8 +830,57 @@ async function ensureVynfinanceServersTable(compCode = DEFAULT_COMP_CODE) {
             CREATE NONCLUSTERED INDEX IX_RPA_Vynfinance_Servers_Active 
                 ON dbo.RPA_Vynfinance_Servers (is_active, execution_order);
         END;
+
+        IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('dbo.RPA_Vynfinance_Servers') AND name = 'is_dms_active')
+            ALTER TABLE dbo.RPA_Vynfinance_Servers ADD is_dms_active BIT NULL DEFAULT 0;
+
+        IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('dbo.RPA_Vynfinance_Servers') AND name = 'is_email_active')
+            ALTER TABLE dbo.RPA_Vynfinance_Servers ADD is_email_active BIT NULL DEFAULT 1;
+
+        IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('dbo.RPA_Vynfinance_Servers') AND name = 'is_merge_active')
+            ALTER TABLE dbo.RPA_Vynfinance_Servers ADD is_merge_active BIT NULL DEFAULT 0;
+
+        IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('dbo.RPA_Vynfinance_Servers') AND name = 'email_processes')
+            ALTER TABLE dbo.RPA_Vynfinance_Servers ADD email_processes NVARCHAR(MAX) NULL;
+
+        IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('dbo.RPA_Vynfinance_Servers') AND name = 'dmsync_path')
+            ALTER TABLE dbo.RPA_Vynfinance_Servers ADD dmsync_path NVARCHAR(500) NULL;
     `;
-    await sequelize.query(sql);
+    await sequelize.query(sqlCreateAndAlter);
+
+    const sqlInitDefaults = `
+        EXEC sp_executesql N'
+            UPDATE dbo.RPA_Vynfinance_Servers
+            SET is_dms_active = CASE 
+                WHEN LOWER(submit_action) = ''dms'' OR LOWER(shortcut_name) LIKE ''%unicorn%'' OR LOWER(server_name) LIKE ''%unicorn%'' THEN 1 
+                ELSE 0 
+            END
+            WHERE is_dms_active IS NULL;
+
+            UPDATE dbo.RPA_Vynfinance_Servers
+            SET is_email_active = CASE 
+                WHEN (LOWER(submit_action) = ''dms'' OR LOWER(shortcut_name) LIKE ''%unicorn%'' OR LOWER(server_name) LIKE ''%unicorn%'') THEN 0 
+                ELSE 1 
+            END
+            WHERE is_email_active IS NULL;
+
+            UPDATE dbo.RPA_Vynfinance_Servers
+            SET is_merge_active = CASE 
+                WHEN LOWER(shortcut_name) LIKE ''%suwalka%'' OR LOWER(server_name) LIKE ''%suwalka%'' OR LOWER(server_name) LIKE ''%outstanding%'' THEN 1 
+                ELSE 0 
+            END
+            WHERE is_merge_active IS NULL;
+
+            UPDATE dbo.RPA_Vynfinance_Servers
+            SET email_processes = CASE
+                WHEN is_email_active = 1 AND LOWER(ISNULL(shortcut_name, '''')) NOT LIKE ''%suwalka%'' AND LOWER(ISNULL(server_name, '''')) NOT LIKE ''%suwalka%'' THEN ''["ICM_DELV_DATE","ICM_BND"]''
+                ELSE ''[]''
+            END
+            WHERE email_processes IS NULL;
+        ';
+    `;
+    await sequelize.query(sqlInitDefaults);
+    _ensuredVynfinanceTable.add(compCode);
     return true;
 }
 
@@ -782,11 +890,12 @@ async function getVynfinanceServers(compCode = DEFAULT_COMP_CODE) {
     const sql = `
         SELECT id, server_name, shortcut_name, server_ip, rdp_username, rdp_password,
                app_username, app_password, submit_action, date_range_mode, execution_order,
-               is_active, last_run_at, last_run_status, last_error_log, created_at, updated_at
+               is_active, is_dms_active, is_email_active, is_merge_active, email_processes, dmsync_path, last_run_at, last_run_status, last_error_log, created_at, updated_at
         FROM dbo.RPA_Vynfinance_Servers
         ORDER BY ISNULL(execution_order, 999) ASC, id ASC
     `;
-    return await sequelize.query(sql, { type: QueryTypes.SELECT });
+    const rows = await sequelize.query(sql, { type: QueryTypes.SELECT });
+    return rows.map(hydrateServerRow);
 }
 
 async function getVynfinanceServerById(id, compCode = DEFAULT_COMP_CODE) {
@@ -796,7 +905,7 @@ async function getVynfinanceServerById(id, compCode = DEFAULT_COMP_CODE) {
         SELECT * FROM dbo.RPA_Vynfinance_Servers WHERE id = :id
     `;
     const rows = await sequelize.query(sql, { replacements: { id }, type: QueryTypes.SELECT });
-    return rows[0] || null;
+    return hydrateServerRow(rows[0] || null);
 }
 
 /**
@@ -820,13 +929,15 @@ async function getVynfinanceServerByShortcutOrId(shortcutOrId, compCode = DEFAUL
         WHERE LOWER(LTRIM(RTRIM(shortcut_name))) = :target
            OR LOWER(LTRIM(RTRIM(REPLACE(shortcut_name, '.rdp', '')))) = :targetClean
            OR LOWER(LTRIM(RTRIM(server_name))) LIKE :targetLike
+           OR LOWER(LTRIM(RTRIM(server_ip))) = :target
+           OR LOWER(LTRIM(RTRIM(server_ip))) LIKE :targetLike
         ORDER BY is_active DESC, execution_order ASC, id ASC
     `;
     const rows = await sequelize.query(sql, {
         replacements: { target, targetClean, targetLike: `%${targetClean}%` },
         type: QueryTypes.SELECT,
     });
-    return rows[0] || null;
+    return hydrateServerRow(rows[0] || null);
 }
 
 async function getVynfinanceServerByIp(serverIp, compCode = DEFAULT_COMP_CODE) {
@@ -851,19 +962,24 @@ async function createVynfinanceServer(data, compCode = DEFAULT_COMP_CODE) {
         INSERT INTO dbo.RPA_Vynfinance_Servers (
             server_name, shortcut_name, server_ip, rdp_username, rdp_password,
             app_username, app_password, submit_action, date_range_mode, execution_order,
-            is_active
+            is_active, is_dms_active, is_email_active, is_merge_active, email_processes, dmsync_path
         )
         OUTPUT INSERTED.id
         VALUES (
             :server_name, :shortcut_name, :server_ip, :rdp_username, :rdp_password,
             :app_username, :app_password, :submit_action, :date_range_mode, :execution_order,
-            :is_active
+            :is_active, :is_dms_active, :is_email_active, :is_merge_active, :email_processes, :dmsync_path
         )
     `;
+    const defaultEmailProcs = (data.is_email_active !== undefined ? Boolean(data.is_email_active) : true)
+        ? ["ICM_DELV_DATE", "ICM_BND"]
+        : [];
+    const normalizedEmailProcs = normalizeEmailProcesses(data.email_processes, defaultEmailProcs);
     const result = await sequelize.query(sql, {
         replacements: {
             server_name: data.server_name || "",
             shortcut_name: data.shortcut_name || "",
+            dmsync_path: data.dmsync_path ? String(data.dmsync_path).trim() : null,
             server_ip: data.server_ip || null,
             rdp_username: data.rdp_username || null,
             rdp_password: data.rdp_password || null,
@@ -873,6 +989,10 @@ async function createVynfinanceServer(data, compCode = DEFAULT_COMP_CODE) {
             date_range_mode: data.date_range_mode || "month_till_date",
             execution_order: data.execution_order !== undefined && data.execution_order !== null ? parseInt(data.execution_order, 10) : 1,
             is_active: data.is_active !== undefined ? (data.is_active ? 1 : 0) : 1,
+            is_dms_active: data.is_dms_active !== undefined ? (data.is_dms_active ? 1 : 0) : 0,
+            is_email_active: data.is_email_active !== undefined ? (data.is_email_active ? 1 : 0) : 1,
+            is_merge_active: data.is_merge_active !== undefined ? (data.is_merge_active ? 1 : 0) : 0,
+            email_processes: JSON.stringify(normalizedEmailProcs),
         },
         type: QueryTypes.INSERT,
     });
@@ -882,6 +1002,38 @@ async function createVynfinanceServer(data, compCode = DEFAULT_COMP_CODE) {
 async function updateVynfinanceServer(id, data, compCode = DEFAULT_COMP_CODE) {
     await ensureVynfinanceServersTable(compCode);
     const sequelize = await getSequelize(compCode);
+
+    // Boolean values ko safely convert karo.
+    // Property missing/null hone par null return hoga,
+    // taaki database ki existing value preserve ho.
+    const normalizeBoolean = (value) => {
+        if (value === undefined || value === null || value === "") {
+            return null;
+        }
+
+        if (typeof value === "string") {
+            const normalized = value.trim().toLowerCase();
+
+            if (["true", "1", "yes", "on"].includes(normalized)) {
+                return 1;
+            }
+
+            if (["false", "0", "no", "off"].includes(normalized)) {
+                return 0;
+            }
+        }
+
+        if (typeof value === "boolean") {
+            return value ? 1 : 0;
+        }
+
+        if (typeof value === "number") {
+            return value === 1 ? 1 : 0;
+        }
+
+        return null;
+    };
+
     const sql = `
         UPDATE dbo.RPA_Vynfinance_Servers
         SET server_name = :server_name,
@@ -895,25 +1047,57 @@ async function updateVynfinanceServer(id, data, compCode = DEFAULT_COMP_CODE) {
             date_range_mode = :date_range_mode,
             execution_order = :execution_order,
             is_active = :is_active,
+
+            -- Missing value par existing DB value preserve hogi
+            is_dms_active = COALESCE(:is_dms_active, is_dms_active),
+            is_email_active = COALESCE(:is_email_active, is_email_active),
+            is_merge_active = COALESCE(:is_merge_active, is_merge_active),
+            email_processes = COALESCE(:email_processes, email_processes),
+            dmsync_path = COALESCE(:dmsync_path, dmsync_path),
+
             updated_at = SYSUTCDATETIME()
         WHERE id = :id
     `;
+
+    const normalizedEmailProcsUpdate = normalizeEmailProcesses(data.email_processes, null);
+
     await sequelize.query(sql, {
         replacements: {
             id,
+
             server_name: data.server_name || "",
             shortcut_name: data.shortcut_name || "",
+            dmsync_path: data.dmsync_path ? String(data.dmsync_path).trim() : null,
             server_ip: data.server_ip || null,
+
             rdp_username: data.rdp_username || null,
             rdp_password: data.rdp_password || null,
+
             app_username: data.app_username || null,
             app_password: data.app_password || null,
+
             submit_action: data.submit_action || "email",
             date_range_mode: data.date_range_mode || "month_till_date",
-            execution_order: data.execution_order !== undefined && data.execution_order !== null ? parseInt(data.execution_order, 10) : 1,
-            is_active: data.is_active !== undefined ? (data.is_active ? 1 : 0) : 1,
+
+            execution_order:
+                data.execution_order !== undefined &&
+                data.execution_order !== null
+                    ? parseInt(data.execution_order, 10)
+                    : 1,
+
+            is_active:
+                data.is_active !== undefined
+                    ? (data.is_active ? 1 : 0)
+                    : 1,
+
+            // Missing property => null => DB existing value preserved
+            is_dms_active: normalizeBoolean(data.is_dms_active),
+            is_email_active: normalizeBoolean(data.is_email_active),
+            is_merge_active: normalizeBoolean(data.is_merge_active),
+            email_processes: normalizedEmailProcsUpdate !== null ? JSON.stringify(normalizedEmailProcsUpdate) : null,
         },
     });
+
     return true;
 }
 
@@ -936,6 +1120,45 @@ async function toggleVynfinanceServerActive(id, compCode = DEFAULT_COMP_CODE) {
     `;
     await sequelize.query(sql, { replacements: { id } });
     return true;
+}
+
+async function toggleVynfinanceServerProcess(id, processType, compCode = DEFAULT_COMP_CODE) {
+    await ensureVynfinanceServersTable(compCode);
+    const sequelize = await getSequelize(compCode);
+    const p = String(processType || "").toLowerCase();
+    const col = p === "dms" ? "is_dms_active" : p === "merge" ? "is_merge_active" : "is_email_active";
+    const sql = `
+        UPDATE dbo.RPA_Vynfinance_Servers
+        SET ${col} = CASE WHEN ${col} = 1 THEN 0 ELSE 1 END,
+            updated_at = SYSUTCDATETIME()
+        WHERE id = :id
+    `;
+    await sequelize.query(sql, { replacements: { id } });
+    return true;
+}
+
+async function toggleVynfinanceEmailProcess(id, processId, compCode = DEFAULT_COMP_CODE) {
+    await ensureVynfinanceServersTable(compCode);
+    const key = String(processId || "").trim().toUpperCase();
+    if (!key) throw new Error("processId is required");
+    const srv = await getVynfinanceServerById(id, compCode);
+    if (!srv) throw new Error(`Server #${id} not found`);
+    const current = Array.isArray(srv.email_processes) ? [...srv.email_processes] : [];
+    const idx = current.indexOf(key);
+    if (idx >= 0) {
+        current.splice(idx, 1);
+    } else {
+        current.push(key);
+    }
+    const orderMap = new Map(EMAIL_PROCESS_CATALOG.map((p, i) => [p.id, i]));
+    current.sort((a, b) => (orderMap.has(a) ? orderMap.get(a) : 999) - (orderMap.has(b) ? orderMap.get(b) : 999));
+
+    const sequelize = await getSequelize(compCode);
+    await sequelize.query(
+        `UPDATE dbo.RPA_Vynfinance_Servers SET email_processes = :email_processes, updated_at = SYSUTCDATETIME() WHERE id = :id`,
+        { replacements: { id, email_processes: JSON.stringify(current) } }
+    );
+    return current;
 }
 
 async function updateVynfinanceServerRunStatus(id, status, errorLog = null, compCode = DEFAULT_COMP_CODE) {
@@ -1079,6 +1302,10 @@ module.exports = {
     updateVynfinanceServer,
     deleteVynfinanceServer,
     toggleVynfinanceServerActive,
+    toggleVynfinanceServerProcess,
+    toggleVynfinanceEmailProcess,
+    EMAIL_PROCESS_CATALOG,
+    normalizeEmailProcesses,
     updateVynfinanceServerRunStatus,
     ensureRpaConfigTable,
     getRpaConfig,
